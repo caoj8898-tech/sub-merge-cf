@@ -220,7 +220,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.0.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.0.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -470,7 +470,7 @@ function openSheet(title, bodyHtml, onSave, saveLabel) {
     var btn = document.getElementById('sheetSave');
     btn.disabled = true;
     btn.textContent = '保存中…';
-    Promise.resolve(onSave()).then(function () {
+    Promise.resolve().then(onSave).then(function () {
       closeSheet();
       return loadState();
     }).catch(function (e) {
