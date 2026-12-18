@@ -1,0 +1,18 @@
+{
+  "name": "sub-merge-cf",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Manual node/subscription merger on Cloudflare Workers + D1",
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\"",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "js-yaml": "^4.3.3"
+  },
+  "devDependencies": {
+    "wrangler": "^3.0.0"
+  }
+}

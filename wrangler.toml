@@ -1,0 +1,26 @@
+name = "sub-merge-cf"
+main = "src/worker.js"
+compatibility_date = "2024-11-01"
+workers_dev = true
+
+# D1 database. Create it first:
+#   wrangler d1 create sub-merge-cf
+# then replace database_id below with the id it prints.
+[[d1_databases]]
+binding = "DB"
+database_name = "sub-merge-cf"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Optional: bind a custom domain, e.g. subcf.example.com
+# (or add the route in the Cloudflare dashboard: Workers -> sub-merge-cf
+#  -> Settings -> Domains & Routes).
+# routes = [
+#   { pattern = "subcf.example.com", custom_domain = true }
+# ]
+
+# Optional: preset the admin login password via a secret instead of the
+# first-visit setup page:
+#   wrangler secret put ADMIN_PASSWORD
+# On first login with that password its hash is stored in D1.
+# [vars]
+# ADMIN_PASSWORD = ""
