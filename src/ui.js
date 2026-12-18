@@ -199,7 +199,7 @@ export function adminHtml() {
       <div class="action">
         <div class="info">
           <div class="title">换合并链接令牌</div>
-          <div class="desc">旧链接立刻失效，新链接在上方显示。已导入的节点不受影响。</div>
+          <div class="desc">旧链接立刻失效，新链接在上方显示。已导入软件的节点还能连，要彻底切断，去机场重置订阅或服务器换凭证。</div>
         </div>
         <button class="btn btn-plain" id="rotateBtn" type="button">执行</button>
       </div>
@@ -220,7 +220,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.0.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
