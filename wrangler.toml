@@ -9,7 +9,7 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "sub-merge-cf"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "ab64fafd-3ead-4d4d-9a46-20666b10f7e5"
 
 # Optional: bind a custom domain, e.g. subcf.example.com
 # (or add the route in the Cloudflare dashboard: Workers -> sub-merge-cf
