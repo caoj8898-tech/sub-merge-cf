@@ -200,7 +200,7 @@ export function adminHtml() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h2>粘贴节点</h2><button class="add-btn" id="addTextBtn" type="button">＋ 添加节点</button></div>
+      <div class="card-head"><h2>混合粘贴</h2><button class="add-btn" id="addTextBtn" type="button">＋ 添加</button></div>
       <div id="textList"></div>
     </div>
 
@@ -270,7 +270,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.3.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.3.3</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -551,7 +551,7 @@ function render() {
     : '<div class="empty">还没有订阅来源。点右上角「＋ 添加订阅」，把机场订阅链接加进来。</div>';
   document.getElementById('textList').innerHTML = texts.length
     ? texts.map(sourceRow).join('')
-    : '<div class="empty">还没有粘贴节点。点右上角「＋ 添加节点」，粘贴单个节点链接或整份配置。</div>';
+    : '<div class="empty">还没有内容。点右上角「＋ 添加」，节点链接和订阅链接可以混在一起粘，一行一个。</div>';
 }
 
 function loadState() {
