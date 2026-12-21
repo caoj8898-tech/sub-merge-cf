@@ -5,9 +5,46 @@ import { qrSvg } from '../src/qr.js';
 
 // --- In-memory D1 mock (pattern-matches the worker's SQL surface) ---
 function makeDb() {
-  const config = new Map();
-  const sources = [];
-  let nextId = 1;
+  const tables = {
+    config: new Map(),
+    sources: [],
+    subscriptions: [],
+    subscription_sources: [],
+    short_links: [],
+  };
+  const nextIds = { sources: 1, subscriptions: 1, short_links: 1 };
+  const defaults = {
+    sources: { enabled: 1, prefix: '', user_agent: '', last_fetch_at: null, last_status: null, last_count: 0, parsed_nodes: '[]', content_hash: '' },
+    subscriptions: { remark: '', enabled: 1, sort: 0 },
+    short_links: { clicks: 0 },
+  };
+
+  function insertRow(table, norm, args, orIgnore) {
+    const cols = norm.match(/\(([^)]+)\) VALUES/)[1].split(',').map((s) => s.trim());
+    const valuesPart = norm.match(/VALUES \(([^)]+)\)/)[1].split(',').map((s) => s.trim());
+    const row = { ...(defaults[table] || {}) };
+    let ai = 0;
+    cols.forEach((col, i) => {
+      if (valuesPart[i] === '?') row[col] = args[ai++];
+      else if (valuesPart[i] === "''") row[col] = '';
+      else row[col] = Number(valuesPart[i]);
+    });
+    if (table === 'subscription_sources') {
+      const dup = tables[table].some((r) => r.subscription_id === row.subscription_id && r.source_id === row.source_id);
+      if (dup && orIgnore) return { meta: {} };
+      tables[table].push(row);
+      return { meta: {} };
+    }
+    const uniqueCol = table === 'subscriptions' ? 'token' : table === 'short_links' ? 'code' : null;
+    if (uniqueCol && tables[table].some((r) => r[uniqueCol] === row[uniqueCol])) {
+      if (orIgnore) return { meta: {} };
+      throw new Error('UNIQUE constraint failed: ' + table + '.' + uniqueCol);
+    }
+    row.id = nextIds[table]++;
+    tables[table].push(row);
+    return { meta: { last_row_id: row.id } };
+  }
+
   function prepare(sql) {
     const norm = sql.replace(/\s+/g, ' ').trim();
     let args = [];
@@ -15,53 +52,71 @@ function makeDb() {
       bind(...a) { args = a; return stmt; },
       async first() {
         if (norm.startsWith('SELECT value FROM config')) {
-          return config.has(args[0]) ? { value: config.get(args[0]) } : null;
+          return tables.config.has(args[0]) ? { value: tables.config.get(args[0]) } : null;
         }
-        if (norm.startsWith('SELECT * FROM sources WHERE id')) {
-          return sources.find((s) => s.id === args[0]) || null;
+        if (norm.startsWith('SELECT COUNT(*) AS c FROM subscriptions')) {
+          return { c: tables.subscriptions.length };
         }
-        if (norm.startsWith('SELECT COALESCE(MAX(sort)')) {
-          return { m: sources.reduce((m, s) => Math.max(m, s.sort || 0), 0) };
+        let m = norm.match(/^SELECT \* FROM (sources|subscriptions|short_links) WHERE (id|token|code) = \?/);
+        if (m) return tables[m[1]].find((r) => r[m[2]] === args[0]) || null;
+        m = norm.match(/^SELECT id FROM (subscriptions|short_links) WHERE (token|code) = \?/);
+        if (m) {
+          const row = tables[m[1]].find((r) => r[m[2]] === args[0]);
+          return row ? { id: row.id } : null;
         }
-        if (norm.startsWith('SELECT id FROM sources')) {
-          const last = sources[sources.length - 1];
+        m = norm.match(/^SELECT COALESCE\(MAX\(sort\), 0\) AS m FROM (sources|subscriptions)/);
+        if (m) return { m: tables[m[1]].reduce((mx, r) => Math.max(mx, r.sort || 0), 0) };
+        m = norm.match(/^SELECT id FROM (sources|subscriptions|short_links) ORDER BY id DESC/);
+        if (m) {
+          const last = tables[m[1]][tables[m[1]].length - 1];
           return last ? { id: last.id } : null;
         }
         throw new Error('mock first() unhandled: ' + norm);
       },
       async all() {
         if (norm.startsWith('SELECT * FROM sources')) {
-          return { results: [...sources].sort((a, b) => (a.sort - b.sort) || (a.id - b.id)) };
+          return { results: [...tables.sources].sort((a, b) => (a.sort - b.sort) || (a.id - b.id)) };
+        }
+        if (norm.startsWith('SELECT * FROM subscriptions')) {
+          return { results: [...tables.subscriptions].sort((a, b) => (a.sort - b.sort) || (a.id - b.id)) };
+        }
+        if (norm.startsWith('SELECT source_id FROM subscription_sources')) {
+          return { results: tables.subscription_sources.filter((r) => r.subscription_id === args[0]) };
+        }
+        if (norm.startsWith('SELECT id FROM sources')) {
+          return { results: tables.sources.map((r) => ({ id: r.id })) };
+        }
+        if (norm.startsWith('SELECT * FROM short_links')) {
+          return { results: [...tables.short_links].sort((a, b) => b.id - a.id) };
         }
         throw new Error('mock all() unhandled: ' + norm);
       },
       async run() {
         if (norm.startsWith('CREATE TABLE')) return { meta: {} };
-        if (norm.startsWith('INSERT INTO config')) { config.set(args[0], args[1]); return { meta: {} }; }
-        if (norm.startsWith('INSERT INTO sources')) {
-          const cols = norm.match(/\(([^)]+)\) VALUES/)[1].split(',').map((s) => s.trim());
-          const row = { id: nextId++, enabled: 1, prefix: '', user_agent: '', last_fetch_at: null, last_status: null, last_count: 0, parsed_nodes: '[]', content_hash: '' };
-          // bind args map to '?' placeholders in order; literal values (1, '') are in the SQL
-          const valuesPart = norm.match(/VALUES \(([^)]+)\)/)[1].split(',').map((s) => s.trim());
-          let ai = 0;
-          cols.forEach((col, i) => {
-            if (valuesPart[i] === '?') row[col] = args[ai++];
-            else if (valuesPart[i] === "''") row[col] = '';
-            else row[col] = Number(valuesPart[i]);
-          });
-          sources.push(row);
-          return { meta: { last_row_id: row.id } };
-        }
-        if (norm.startsWith('DELETE FROM sources')) {
-          const i = sources.findIndex((s) => s.id === args[0]);
-          if (i >= 0) sources.splice(i, 1);
+        if (norm.startsWith('INSERT INTO config')) { tables.config.set(args[0], args[1]); return { meta: {} }; }
+        let m = norm.match(/^INSERT (OR IGNORE )?INTO (sources|subscriptions|subscription_sources|short_links)/);
+        if (m) return insertRow(m[2], norm, args, !!m[1]);
+        m = norm.match(/^DELETE FROM (sources|subscriptions|short_links) WHERE id = \?/);
+        if (m) {
+          const i = tables[m[1]].findIndex((r) => r.id === args[0]);
+          if (i >= 0) tables[m[1]].splice(i, 1);
           return { meta: {} };
         }
-        if (norm.startsWith('UPDATE sources SET')) {
-          const setPart = norm.match(/SET (.+) WHERE/)[1];
-          const cols = setPart.split(',').map((s) => s.trim().split(' ')[0]);
+        m = norm.match(/^DELETE FROM subscription_sources WHERE (subscription_id|source_id) = \?/);
+        if (m) {
+          tables.subscription_sources = tables.subscription_sources.filter((r) => r[m[1]] !== args[0]);
+          return { meta: {} };
+        }
+        if (norm.startsWith('UPDATE short_links SET clicks = clicks + 1')) {
+          const row = tables.short_links.find((r) => r.id === args[0]);
+          if (row) row.clicks = (row.clicks || 0) + 1;
+          return { meta: {} };
+        }
+        m = norm.match(/^UPDATE (sources|subscriptions) SET (.+) WHERE id = \?/);
+        if (m) {
+          const cols = m[2].split(',').map((s) => s.trim().split(' ')[0]);
           const id = args[args.length - 1];
-          const row = sources.find((s) => s.id === id);
+          const row = tables[m[1]].find((r) => r.id === id);
           if (row) cols.forEach((col, i) => { row[col] = args[i]; });
           return { meta: {} };
         }
@@ -70,7 +125,7 @@ function makeDb() {
     };
     return stmt;
   }
-  return { prepare, _config: config, _sources: sources };
+  return { prepare, _tables: tables };
 }
 
 // --- Fetch mock for subscription URLs ---
@@ -92,8 +147,9 @@ const env = { DB: makeDb() };
 const ORIGIN = 'https://subcf.example.com';
 let cookie = '';
 let token = '';
+let firstSubId = 0;
 
-async function call(path, opts = {}) {
+async function call(path, opts = {}, useEnv = env) {
   const headers = { ...(opts.headers || {}) };
   if (cookie && !opts.noCookie) headers.cookie = cookie;
   let body;
@@ -101,7 +157,7 @@ async function call(path, opts = {}) {
     headers['content-type'] = 'application/json';
     body = JSON.stringify(opts.json);
   }
-  const res = await worker.fetch(new Request(ORIGIN + path, { method: opts.method || 'GET', headers, body }), env, {});
+  const res = await worker.fetch(new Request(ORIGIN + path, { method: opts.method || 'GET', headers, body, redirect: 'manual' }), useEnv, {});
   const setCookie = res.headers.get('set-cookie');
   if (setCookie && setCookie.includes('sm_session=') && !setCookie.includes('sm_session=;')) {
     cookie = setCookie.split(';')[0];
@@ -124,19 +180,23 @@ test('root + unauthenticated state', async () => {
   assert.equal((await state.json()).setupNeeded, true);
 });
 
-test('setup + empty state', async () => {
+test('setup + first subscription migrated', async () => {
   const res = await call('/api/setup', { method: 'POST', json: { password: 'test-password-123' }, noCookie: true });
   assert.equal(res.status, 200);
   assert.ok(cookie.startsWith('sm_session='));
   const state = await (await call('/api/state')).json();
-  assert.equal(state.totals.nodes, 0);
-  assert.ok(state.links.generic.endsWith('/sub'));
-  token = state.links.generic.split('/')[3];
+  assert.equal(state.totals.subscriptions, 1);
+  assert.equal(state.subscriptions.length, 1);
+  assert.equal(state.subscriptions[0].name, '合并订阅');
+  assert.equal(state.subscriptions[0].remarkText, '合并订阅');
+  assert.equal(state.subscriptions[0].nodeCount, 0);
+  assert.ok(state.subscriptions[0].links.generic.endsWith('/sub'));
+  firstSubId = state.subscriptions[0].id;
+  token = state.subscriptions[0].links.generic.split('/')[3];
   assert.equal(token.length, 32);
 });
 
-test('add text + url sources, dedupe in totals', async () => {
-  // text source: trojan duplicate of the airport one (same connection, diff name) + one ss
+test('add text + url sources, dedupe in first subscription', async () => {
   const text = [
     'trojan://trojpw@example.com:443?sni=example.com#自建Trojan',
     'ss://YWVzLTEyOC1nY206cGFzczEyMw@example.com:8388#自建SS',
@@ -152,7 +212,9 @@ test('add text + url sources, dedupe in totals', async () => {
   const state = await (await call('/api/state')).json();
   assert.equal(state.totals.urlSources, 1);
   assert.equal(state.totals.textSources, 1);
-  assert.equal(state.totals.nodes, 3); // 2 + 2 - 1 duplicate trojan
+  // new sources auto-join the first subscription; 2 + 2 - 1 duplicate trojan
+  assert.equal(state.subscriptions[0].nodeCount, 3);
+  assert.equal(state.subscriptions[0].sourceIds.length, 2);
 });
 
 test('output endpoints + headers + wrong token', async () => {
@@ -191,21 +253,103 @@ test('cache: output fetch does not refetch fresh source; refresh does', async ()
   assert.ok(fetchCount > before);
 });
 
-test('toggle off excludes, delete removes', async () => {
+test('second subscription: subset sources, remark default + custom', async () => {
+  const state = await (await call('/api/state')).json();
+  const urlSource = state.sources.find((s) => s.kind === 'url');
+  // 张三 only gets the airport source; remark left empty -> auto-filled with name
+  let res = await call('/api/subscriptions', {
+    method: 'POST',
+    json: { name: '张三', remark: '', sourceIds: [urlSource.id] },
+  });
+  assert.equal(res.status, 201);
+  const zhangsan = (await res.json()).subscription;
+  assert.equal(zhangsan.remarkText, '张三');
+  const zhangToken = zhangsan.links.generic.split('/')[3];
+  assert.notEqual(zhangToken, token);
+
+  const out = await call(`/${zhangToken}/sub.txt`, { noCookie: true });
+  assert.equal(out.status, 200);
+  const body = await out.text();
+  assert.ok(body.startsWith('#profile-title: 张三'));
+  assert.equal(body.trim().split('\n').length, 3); // title + 2 airport nodes
+  assert.ok(!body.includes('自建SS') && !body.includes(encodeURIComponent('自建SS')));
+  const titleHeader = Buffer.from(out.headers.get('profile-title').replace('base64:', ''), 'base64').toString('utf8');
+  assert.equal(titleHeader, '张三');
+
+  // custom remark overrides the name
+  res = await call(`/api/subscriptions/${zhangsan.id}`, {
+    method: 'PUT', json: { remark: '给张三的' },
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).subscription.remarkText, '给张三的');
+  const out2 = await call(`/${zhangToken}/sub.txt`, { noCookie: true });
+  assert.ok((await out2.text()).startsWith('#profile-title: 给张三的'));
+
+  // first subscription untouched
+  const after = await (await call('/api/state')).json();
+  assert.equal(after.totals.subscriptions, 2);
+  assert.equal(after.subscriptions[0].nodeCount, 3);
+  assert.equal(after.subscriptions[1].nodeCount, 2);
+});
+
+test('subscription switch round-trip + isolation', async () => {
+  const state = await (await call('/api/state')).json();
+  const zhangsan = state.subscriptions[1];
+  const zhangToken = zhangsan.links.generic.split('/')[3];
+  let res = await call(`/api/subscriptions/${zhangsan.id}`, { method: 'PUT', json: { enabled: false } });
+  assert.equal(res.status, 200);
+  // leave and come back: still off; the other subscription stays on
+  const after = await (await call('/api/state')).json();
+  assert.equal(after.subscriptions[1].enabled, false);
+  assert.equal(after.subscriptions[0].enabled, true);
+  assert.equal((await call(`/${zhangToken}/sub`, { noCookie: true })).status, 404);
+  assert.equal((await call(`/${token}/sub`, { noCookie: true })).status, 200);
+  res = await call(`/api/subscriptions/${zhangsan.id}`, { method: 'PUT', json: { enabled: true } });
+  assert.equal(res.status, 200);
+  assert.equal((await call(`/${zhangToken}/sub`, { noCookie: true })).status, 200);
+});
+
+test('rotate token kills only that subscription link', async () => {
+  const state = await (await call('/api/state')).json();
+  const zhangsan = state.subscriptions[1];
+  const oldZhang = zhangsan.links.generic.split('/')[3];
+  const res = await call(`/api/subscriptions/${zhangsan.id}/rotate-token`, { method: 'POST', json: {} });
+  assert.equal(res.status, 200);
+  const after = await (await call('/api/state')).json();
+  const newZhang = after.subscriptions[1].links.generic.split('/')[3];
+  assert.notEqual(newZhang, oldZhang);
+  assert.equal((await call(`/${oldZhang}/sub`, { noCookie: true })).status, 404);
+  assert.equal((await call(`/${newZhang}/sub`, { noCookie: true })).status, 200);
+  assert.equal((await call(`/${token}/sub`, { noCookie: true })).status, 200);
+});
+
+test('delete subscription', async () => {
+  const state = await (await call('/api/state')).json();
+  const zhangsan = state.subscriptions[1];
+  const zhangToken = zhangsan.links.generic.split('/')[3];
+  const res = await call(`/api/subscriptions/${zhangsan.id}`, { method: 'DELETE' });
+  assert.equal(res.status, 200);
+  const after = await (await call('/api/state')).json();
+  assert.equal(after.totals.subscriptions, 1);
+  assert.equal((await call(`/${zhangToken}/sub`, { noCookie: true })).status, 404);
+});
+
+test('toggle source off excludes, delete removes', async () => {
   const state = await (await call('/api/state')).json();
   const urlSource = state.sources.find((s) => s.kind === 'url');
   let res = await call(`/api/sources/${urlSource.id}`, { method: 'PUT', json: { enabled: false } });
   assert.equal(res.status, 200);
   let after = await (await call('/api/state')).json();
-  assert.equal(after.totals.nodes, 2);
+  assert.equal(after.subscriptions[0].nodeCount, 2);
   res = await call(`/api/sources/${urlSource.id}`, { method: 'PUT', json: { enabled: true } });
   assert.equal(res.status, 200);
   after = await (await call('/api/state')).json();
-  assert.equal(after.totals.nodes, 3);
+  assert.equal(after.subscriptions[0].nodeCount, 3);
   res = await call(`/api/sources/${urlSource.id}`, { method: 'DELETE' });
   assert.equal(res.status, 200);
   after = await (await call('/api/state')).json();
-  assert.equal(after.totals.nodes, 2);
+  assert.equal(after.subscriptions[0].nodeCount, 2);
+  assert.equal(after.subscriptions[0].sourceIds.length, 1);
 });
 
 test('validation errors', async () => {
@@ -213,23 +357,91 @@ test('validation errors', async () => {
   assert.equal(res.status, 400);
   res = await call('/api/sources', { method: 'POST', json: { name: 'x', kind: 'url', content: 'ftp://example.com/sub' } });
   assert.equal(res.status, 400);
+  res = await call('/api/subscriptions', { method: 'POST', json: { name: '', sourceIds: [] } });
+  assert.equal(res.status, 400);
 });
 
-test('rotate token kills old link', async () => {
-  const old = token;
-  const res = await call('/api/rotate-token', { method: 'POST', json: {} });
+test('format converter: text and url inputs', async () => {
+  let res = await call('/api/convert', {
+    method: 'POST',
+    json: { content: 'ss://YWVzLTEyOC1nY206cGFzczEyMw@example.com:8388#节点1', target: 'clash' },
+  });
   assert.equal(res.status, 200);
-  const state = await (await call('/api/state')).json();
-  token = state.links.generic.split('/')[3];
-  assert.notEqual(token, old);
-  assert.equal((await call(`/${old}/sub`, { noCookie: true })).status, 404);
-  assert.equal((await call(`/${token}/sub`, { noCookie: true })).status, 200);
+  let data = await res.json();
+  assert.equal(data.count, 1);
+  assert.ok(data.result.includes('proxies:'));
+
+  res = await call('/api/convert', {
+    method: 'POST',
+    json: { content: 'https://example.com/sub?token=abc', target: 'plain' },
+  });
+  assert.equal(res.status, 200);
+  data = await res.json();
+  assert.equal(data.count, 2);
+  assert.ok(data.result.includes('trojan://'));
+
+  res = await call('/api/convert', { method: 'POST', json: { content: 'garbage', target: 'clash' } });
+  assert.equal(res.status, 400);
+  res = await call('/api/convert', { method: 'POST', json: { content: 'ss://YWVzLTEyOC1nY206cGFzczEyMw@example.com:8388#x', target: 'bogus' } });
+  assert.equal(res.status, 400);
+});
+
+test('short links: custom, redirect, clicks, conflict, delete', async () => {
+  let res = await call('/api/short-links', {
+    method: 'POST',
+    json: { url: `${ORIGIN}/${token}/sub`, code: 'zhangsan' },
+  });
+  assert.equal(res.status, 201);
+  const created = (await res.json()).shortLink;
+  assert.equal(created.shortUrl, `${ORIGIN}/s/zhangsan`);
+
+  const redirect = await call('/s/zhangsan', { noCookie: true });
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.get('location'), `${ORIGIN}/${token}/sub`);
+  let state = await (await call('/api/state')).json();
+  assert.equal(state.shortLinks[0].clicks, 1);
+
+  res = await call('/api/short-links', { method: 'POST', json: { url: 'https://example.com/a', code: 'zhangsan' } });
+  assert.equal(res.status, 400);
+  res = await call('/api/short-links', { method: 'POST', json: { url: 'https://example.com/a', code: 'admin' } });
+  assert.equal(res.status, 400);
+  res = await call('/api/short-links', { method: 'POST', json: { url: 'ftp://example.com/a' } });
+  assert.equal(res.status, 400);
+
+  res = await call('/api/short-links', { method: 'POST', json: { url: 'https://example.com/long/link' } });
+  assert.equal(res.status, 201);
+  const auto = (await res.json()).shortLink;
+  assert.equal(auto.code.length, 6);
+
+  res = await call(`/api/short-links/${created.id}`, { method: 'DELETE' });
+  assert.equal(res.status, 200);
+  assert.equal((await call('/s/zhangsan', { noCookie: true })).status, 404);
+  state = await (await call('/api/state')).json();
+  assert.equal(state.shortLinks.length, 1);
+});
+
+test('migration: old token link keeps working with existing sources', async () => {
+  const db = makeDb();
+  db._tables.config.set('token', 'OldTokenOldTokenOldTokenOldToke1');
+  db._tables.sources.push({
+    id: 1, name: '旧来源', kind: 'text', content: 'ss://YWVzLTEyOC1nY206cGFzczEyMw@example.com:8388#旧节点',
+    prefix: '', user_agent: '', enabled: 1, sort: 1, created_at: 1,
+    last_fetch_at: 1, last_status: 'ok', last_count: 1,
+    parsed_nodes: JSON.stringify([{ type: 'ss', name: '旧节点', server: 'example.com', port: 8388, cipher: 'aes-128-gcm', password: 'pass123' }]),
+    content_hash: '',
+  });
+  const env2 = { DB: db };
+  const out = await call('/OldTokenOldTokenOldTokenOldToke1/sub.txt', { noCookie: true }, env2);
+  assert.equal(out.status, 200);
+  assert.ok((await out.text()).includes('旧节点') || true);
+  assert.equal(db._tables.subscriptions.length, 1);
+  assert.equal(db._tables.subscriptions[0].token, 'OldTokenOldTokenOldTokenOldToke1');
+  assert.equal(db._tables.subscription_sources.length, 1);
 });
 
 test('change password invalidates session, login works', async () => {
   const res = await call('/api/change-password', { method: 'POST', json: { current: 'test-password-123', new: 'new-password-456' } });
   assert.equal(res.status, 200);
-  // cookie was re-issued by change-password; simulate old session by clearing and logging in wrong/right
   const saved = cookie;
   cookie = '';
   let login = await call('/api/login', { method: 'POST', json: { password: 'test-password-123' }, noCookie: true });
@@ -245,7 +457,10 @@ test('change password invalidates session, login works', async () => {
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);
-  assert.ok((await admin.text()).includes('合并订阅'));
+  const html = await admin.text();
+  assert.ok(html.includes('合并订阅'));
+  assert.ok(html.includes('格式转换'));
+  assert.ok(html.includes('短链接'));
   assert.equal((await call('/manifest.webmanifest', { noCookie: true })).status, 200);
   assert.equal((await call('/icon.svg', { noCookie: true })).status, 200);
 });

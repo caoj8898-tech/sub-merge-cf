@@ -1,4 +1,4 @@
-// sub-merge-cf v1.0.2 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.1.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -13,7 +13,7 @@ import { produceLoon } from './produce/loon.js';
 import { adminHtml } from './ui.js';
 import { qrSvg } from './qr.js';
 
-const VERSION = '1.0.2';
+const VERSION = '1.1.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -42,6 +42,27 @@ const SCHEMA = [
     parsed_nodes TEXT DEFAULT '[]',
     content_hash TEXT DEFAULT ''
   )`,
+  `CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT,
+    remark TEXT DEFAULT '',
+    token TEXT UNIQUE,
+    enabled INTEGER DEFAULT 1,
+    sort INTEGER DEFAULT 0,
+    created_at INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS subscription_sources (
+    subscription_id INTEGER,
+    source_id INTEGER,
+    PRIMARY KEY (subscription_id, source_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS short_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT UNIQUE,
+    url TEXT,
+    clicks INTEGER DEFAULT 0,
+    created_at INTEGER
+  )`,
 ];
 
 // Schema auto-create: lazy, once per isolate (re-checked if DB binding changes).
@@ -52,6 +73,7 @@ function ensureSchema(env) {
     schemaDb = env.DB;
     schemaPromise = (async () => {
       for (const sql of SCHEMA) await env.DB.prepare(sql).run();
+      await migrateSubscriptions(env);
     })();
     schemaPromise.catch(() => { schemaPromise = null; });
   }
@@ -166,6 +188,90 @@ function linksFor(origin, token) {
     quantumultx: `${base}/quantumultx`,
     loon: `${base}/loon`,
   };
+}
+
+/* ---------------- subscriptions (multiple merged subs) ---------------- */
+
+// One-time migration from the single merged subscription (config token)
+// to the subscriptions table. The existing link keeps working: the first
+// subscription reuses the old token and includes every existing source.
+async function migrateSubscriptions(env) {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS c FROM subscriptions').first();
+  if (row && row.c > 0) return;
+  const token = await getToken(env);
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO subscriptions (name, remark, token, enabled, sort, created_at) VALUES (?, ?, ?, 1, 1, ?)',
+  ).bind(PROFILE_TITLE, '', token, Date.now()).run();
+  const sub = await env.DB.prepare('SELECT id FROM subscriptions WHERE token = ?').bind(token).first();
+  if (!sub) return;
+  const { results } = await env.DB.prepare('SELECT id FROM sources').all();
+  for (const src of results || []) {
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO subscription_sources (subscription_id, source_id) VALUES (?, ?)',
+    ).bind(sub.id, src.id).run();
+  }
+}
+
+async function listSubscriptions(env) {
+  const { results } = await env.DB.prepare(
+    'SELECT * FROM subscriptions ORDER BY sort ASC, id ASC',
+  ).all();
+  return results || [];
+}
+async function getSubscription(env, id) {
+  return env.DB.prepare('SELECT * FROM subscriptions WHERE id = ?').bind(id).first();
+}
+async function subscriptionSourceIds(env, subscriptionId) {
+  const { results } = await env.DB.prepare(
+    'SELECT source_id FROM subscription_sources WHERE subscription_id = ?',
+  ).bind(subscriptionId).all();
+  return (results || []).map((r) => r.source_id);
+}
+async function setSubscriptionSources(env, subscriptionId, sourceIds) {
+  await env.DB.prepare('DELETE FROM subscription_sources WHERE subscription_id = ?')
+    .bind(subscriptionId).run();
+  for (const sourceId of sourceIds) {
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO subscription_sources (subscription_id, source_id) VALUES (?, ?)',
+    ).bind(subscriptionId, sourceId).run();
+  }
+}
+function remarkOf(sub) {
+  return (sub.remark && sub.remark.trim()) || sub.name || PROFILE_TITLE;
+}
+function subscriptionToApi(sub, origin, sourceIds, nodeCount) {
+  return {
+    id: sub.id,
+    name: sub.name,
+    remark: sub.remark || '',
+    remarkText: remarkOf(sub),
+    enabled: !!sub.enabled,
+    sort: sub.sort || 0,
+    sourceIds,
+    nodeCount,
+    links: linksFor(origin, sub.token),
+  };
+}
+function cleanSourceIds(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0))];
+}
+
+/* ---------------- short links ---------------- */
+
+const RESERVED_CODES = new Set(['admin', 'api', 's', 'manifest.webmanifest', 'icon.svg']);
+function randomCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = randomBytes(6);
+  let out = '';
+  for (const b of bytes) out += chars[b % chars.length];
+  return out;
+}
+async function listShortLinks(env) {
+  const { results } = await env.DB.prepare(
+    'SELECT * FROM short_links ORDER BY id DESC',
+  ).all();
+  return results || [];
 }
 
 /* ---------------- auth ---------------- */
@@ -331,30 +437,48 @@ async function fetchSource(env, row) {
 }
 
 async function buildState(env, origin) {
-  const token = await getToken(env);
   const rows = await listSources(env);
-  let merged = [];
-  for (const row of rows) {
-    if (row.enabled && !isFailed(row)) merged = merged.concat(prefixedNodes(row));
+  const subs = await listSubscriptions(env);
+  const subscriptions = [];
+  for (const sub of subs) {
+    const sourceIds = await subscriptionSourceIds(env, sub.id);
+    const selected = new Set(sourceIds);
+    let merged = [];
+    for (const row of rows) {
+      if (selected.has(row.id) && row.enabled && !isFailed(row)) {
+        merged = merged.concat(prefixedNodes(row));
+      }
+    }
+    subscriptions.push(subscriptionToApi(sub, origin, sourceIds, dedupeNodes(merged).length));
   }
+  const shortLinks = (await listShortLinks(env)).map((r) => ({
+    id: r.id,
+    code: r.code,
+    url: r.url,
+    clicks: r.clicks || 0,
+    shortUrl: `${origin}/s/${r.code}`,
+  }));
   return {
     version: VERSION,
     totals: {
-      nodes: dedupeNodes(merged).length,
+      subscriptions: subs.length,
       urlSources: rows.filter((r) => r.kind === 'url').length,
       textSources: rows.filter((r) => r.kind === 'text').length,
     },
-    links: linksFor(origin, token),
+    subscriptions,
     sources: rows.map(sourceToApi),
+    shortLinks,
   };
 }
 
 // Merge for output: refetch stale (>5 min / never) enabled url sources in
 // parallel, exclude sources whose latest fetch failed, apply prefixes, dedupe.
-async function mergedNodes(env) {
+// Only sources selected by this subscription count.
+async function mergedNodes(env, sourceIds) {
+  const selected = new Set(sourceIds || []);
   let rows = await listSources(env);
   const now = Date.now();
-  const stale = rows.filter((r) => r.enabled && r.kind === 'url'
+  const stale = rows.filter((r) => selected.has(r.id) && r.enabled && r.kind === 'url'
     && (!r.last_fetch_at || now - r.last_fetch_at > STALE_MS));
   if (stale.length) {
     await Promise.allSettled(stale.map((r) => fetchSource(env, r)));
@@ -362,9 +486,35 @@ async function mergedNodes(env) {
   }
   let merged = [];
   for (const row of rows) {
-    if (row.enabled && !isFailed(row)) merged = merged.concat(prefixedNodes(row));
+    if (selected.has(row.id) && row.enabled && !isFailed(row)) {
+      merged = merged.concat(prefixedNodes(row));
+    }
   }
   return dedupeNodes(merged);
+}
+
+// Fetch a subscription URL for the converter (same caps as url sources).
+async function fetchSubscriptionText(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { 'User-Agent': DEFAULT_UA, Accept: '*/*' },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+  } catch (e) {
+    throw new HttpError(400, e && e.name === 'AbortError' ? '拉取订阅链接超时（10 秒）' : '拉取订阅链接失败');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) throw new HttpError(400, `拉取订阅链接失败（HTTP ${res.status}）`);
+  const declared = Number(res.headers.get('Content-Length') || 0);
+  if (declared > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
+  return new TextDecoder().decode(buf);
 }
 
 function validateUrlContent(content) {
@@ -443,12 +593,137 @@ async function handleApi(request, env, url) {
 
   if (path === '/api/qr') {
     if (method !== 'GET') return json({ error: 'method not allowed' }, 405);
-    const token = await getToken(env);
-    const svg = qrSvg(linksFor(origin, token).generic, 132)
+    const id = Number(url.searchParams.get('id'));
+    const sub = Number.isInteger(id) && id > 0
+      ? await getSubscription(env, id)
+      : (await listSubscriptions(env))[0];
+    if (!sub) return json({ error: '合并订阅不存在' }, 404);
+    const svg = qrSvg(linksFor(origin, sub.token).generic, 132)
       || '<svg width="132" height="132" viewBox="0 0 132 132" xmlns="http://www.w3.org/2000/svg"><rect width="132" height="132" fill="white"/><text x="66" y="70" font-size="13" text-anchor="middle" fill="#8e8e93">链接过长</text></svg>';
     return new Response(svg, {
       headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'no-store' },
     });
+  }
+
+  if (path === '/api/subscriptions' && method === 'POST') {
+    const body = await readJson(request);
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) throw new HttpError(400, '请填写名称');
+    const remark = typeof body.remark === 'string' ? body.remark.trim() : '';
+    const sourceIds = cleanSourceIds(body.sourceIds);
+    const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM subscriptions').first();
+    const inserted = await env.DB.prepare(
+      'INSERT INTO subscriptions (name, remark, token, enabled, sort, created_at) VALUES (?, ?, ?, 1, ?, ?)',
+    ).bind(name, remark, randomToken(), (maxRow ? maxRow.m : 0) + 1, Date.now()).run();
+    let id = inserted.meta && inserted.meta.last_row_id;
+    if (!id) {
+      const last = await env.DB.prepare('SELECT id FROM subscriptions ORDER BY id DESC LIMIT 1').first();
+      id = last && last.id;
+    }
+    await setSubscriptionSources(env, id, sourceIds);
+    const created = await getSubscription(env, id);
+    return json({ subscription: subscriptionToApi(created, origin, sourceIds, 0) }, 201);
+  }
+
+  const subMatch = path.match(/^\/api\/subscriptions\/(\d+)(\/rotate-token)?$/);
+  if (subMatch && (method === 'PUT' || method === 'DELETE' || method === 'POST')) {
+    const id = Number(subMatch[1]);
+    const row = await getSubscription(env, id);
+    if (!row) return json({ error: '合并订阅不存在' }, 404);
+    if (subMatch[2]) {
+      if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
+      const token = randomToken();
+      await env.DB.prepare('UPDATE subscriptions SET token = ? WHERE id = ?').bind(token, id).run();
+      return json({ ok: true, links: linksFor(origin, token) });
+    }
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM subscription_sources WHERE subscription_id = ?').bind(id).run();
+      await env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    if (method !== 'PUT') return json({ error: 'method not allowed' }, 405);
+    const body = await readJson(request);
+    const next = { ...row };
+    if (body.name !== undefined) {
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!name) throw new HttpError(400, '请填写名称');
+      next.name = name;
+    }
+    if (body.remark !== undefined) next.remark = typeof body.remark === 'string' ? body.remark.trim() : '';
+    if (body.enabled !== undefined) next.enabled = body.enabled ? 1 : 0;
+    await env.DB.prepare(
+      'UPDATE subscriptions SET name = ?, remark = ?, enabled = ? WHERE id = ?',
+    ).bind(next.name, next.remark || '', next.enabled, id).run();
+    if (body.sourceIds !== undefined) {
+      await setSubscriptionSources(env, id, cleanSourceIds(body.sourceIds));
+    }
+    const updated = await getSubscription(env, id);
+    const sourceIds = await subscriptionSourceIds(env, id);
+    return json({ subscription: subscriptionToApi(updated, origin, sourceIds, 0) });
+  }
+
+  if (path === '/api/convert') {
+    if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
+    const body = await readJson(request);
+    const content = typeof body.content === 'string' ? body.content.trim() : '';
+    const target = typeof body.target === 'string' ? body.target : '';
+    if (!content) throw new HttpError(400, '请粘贴订阅链接或节点内容');
+    if (!(target in FORMATS)) throw new HttpError(400, '请选择要转换成的格式');
+    let text = content;
+    if (/^https?:\/\/\S+$/.test(content)) {
+      validateUrlContent(content);
+      text = await fetchSubscriptionText(content);
+    }
+    const { nodes } = parseAny(text);
+    if (!nodes || nodes.length === 0) {
+      throw new HttpError(400, '没有解析到节点，请检查粘贴的内容（支持订阅链接、节点链接、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 配置）');
+    }
+    const deduped = dedupeNodes(nodes);
+    return json({
+      result: FORMATS[target].produce(deduped, PROFILE_TITLE),
+      count: deduped.length,
+      format: target,
+    });
+  }
+
+  if (path === '/api/short-links' && method === 'POST') {
+    const body = await readJson(request);
+    const longUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    if (!longUrl) throw new HttpError(400, '请填写长链接');
+    validateUrlContent(longUrl);
+    let code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (code) {
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(code)) {
+        throw new HttpError(400, '自定义后缀只能用字母、数字、- 和 _，最长 32 个字符');
+      }
+      if (RESERVED_CODES.has(code.toLowerCase())) throw new HttpError(400, '这个后缀不能用，换一个');
+      const existing = await env.DB.prepare('SELECT id FROM short_links WHERE code = ?').bind(code).first();
+      if (existing) throw new HttpError(400, '这个后缀已被占用，换一个');
+    } else {
+      for (let attempt = 0; attempt < 10 && !code; attempt++) {
+        const candidate = randomCode();
+        const existing = await env.DB.prepare('SELECT id FROM short_links WHERE code = ?').bind(candidate).first();
+        if (!existing) code = candidate;
+      }
+      if (!code) throw new HttpError(500, '生成短链接失败，请重试');
+    }
+    const inserted = await env.DB.prepare(
+      'INSERT INTO short_links (code, url, clicks, created_at) VALUES (?, ?, 0, ?)',
+    ).bind(code, longUrl, Date.now()).run();
+    let id = inserted.meta && inserted.meta.last_row_id;
+    if (!id) {
+      const last = await env.DB.prepare('SELECT id FROM short_links ORDER BY id DESC LIMIT 1').first();
+      id = last && last.id;
+    }
+    return json({
+      shortLink: { id, code, url: longUrl, clicks: 0, shortUrl: `${origin}/s/${code}` },
+    }, 201);
+  }
+
+  const shortMatch = path.match(/^\/api\/short-links\/(\d+)$/);
+  if (shortMatch && method === 'DELETE') {
+    await env.DB.prepare('DELETE FROM short_links WHERE id = ?').bind(Number(shortMatch[1])).run();
+    return json({ ok: true });
   }
 
   if (path === '/api/sources' && method === 'POST') {
@@ -483,6 +758,14 @@ async function handleApi(request, env, url) {
       id = last && last.id;
     }
     let row = id ? await getSource(env, id) : null;
+    if (id) {
+      const firstSub = (await listSubscriptions(env))[0];
+      if (firstSub) {
+        await env.DB.prepare(
+          'INSERT OR IGNORE INTO subscription_sources (subscription_id, source_id) VALUES (?, ?)',
+        ).bind(firstSub.id, id).run();
+      }
+    }
     if (kind === 'url' && row) {
       await fetchSource(env, row);
       row = await getSource(env, id);
@@ -496,6 +779,7 @@ async function handleApi(request, env, url) {
     const row = await getSource(env, id);
     if (!row) return json({ error: '来源不存在' }, 404);
     if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM subscription_sources WHERE source_id = ?').bind(id).run();
       await env.DB.prepare('DELETE FROM sources WHERE id = ?').bind(id).run();
       return json({ ok: true });
     }
@@ -545,13 +829,6 @@ async function handleApi(request, env, url) {
     return json(await buildState(env, origin));
   }
 
-  if (path === '/api/rotate-token') {
-    if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
-    const token = randomToken();
-    await configSet(env, 'token', token);
-    return json({ token, links: linksFor(origin, token) });
-  }
-
   if (path === '/api/change-password') {
     if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
     const body = await readJson(request);
@@ -569,20 +846,21 @@ async function handleApi(request, env, url) {
     return json({ ok: true }, 200, { 'Set-Cookie': await sessionCookie(env) });
   }
 
-  if (path === '/api/sources' || sourceMatch) return json({ error: 'method not allowed' }, 405);
+  if (path === '/api/sources' || sourceMatch || path === '/api/subscriptions' || subMatch
+    || path === '/api/short-links' || shortMatch) return json({ error: 'method not allowed' }, 405);
   return json({ error: 'not found' }, 404);
 }
 
 /* ---------------- subscription output ---------------- */
 
 const FORMATS = {
-  base64: { produce: produceBase64, file: 'sub.txt', titleFile: `${PROFILE_TITLE}.txt`, type: 'text/plain; charset=utf-8' },
-  plain: { produce: producePlain, file: 'sub.txt', titleFile: `${PROFILE_TITLE}.txt`, type: 'text/plain; charset=utf-8' },
-  clash: { produce: produceClash, file: 'clash.yaml', titleFile: `${PROFILE_TITLE}.yaml`, type: 'text/plain; charset=utf-8' },
-  singbox: { produce: produceSingbox, file: 'singbox.json', titleFile: `${PROFILE_TITLE}.json`, type: 'application/json; charset=utf-8' },
-  surge: { produce: produceSurge, file: 'surge.conf', titleFile: `${PROFILE_TITLE}.conf`, type: 'text/plain; charset=utf-8' },
-  quantumultx: { produce: produceQuantumultX, file: 'quantumultx.txt', titleFile: `${PROFILE_TITLE}.txt`, type: 'text/plain; charset=utf-8' },
-  loon: { produce: produceLoon, file: 'loon.conf', titleFile: `${PROFILE_TITLE}.conf`, type: 'text/plain; charset=utf-8' },
+  base64: { produce: produceBase64, file: 'sub.txt', ext: 'txt', type: 'text/plain; charset=utf-8' },
+  plain: { produce: producePlain, file: 'sub.txt', ext: 'txt', type: 'text/plain; charset=utf-8' },
+  clash: { produce: produceClash, file: 'clash.yaml', ext: 'yaml', type: 'text/plain; charset=utf-8' },
+  singbox: { produce: produceSingbox, file: 'singbox.json', ext: 'json', type: 'application/json; charset=utf-8' },
+  surge: { produce: produceSurge, file: 'surge.conf', ext: 'conf', type: 'text/plain; charset=utf-8' },
+  quantumultx: { produce: produceQuantumultX, file: 'quantumultx.txt', ext: 'txt', type: 'text/plain; charset=utf-8' },
+  loon: { produce: produceLoon, file: 'loon.conf', ext: 'conf', type: 'text/plain; charset=utf-8' },
 };
 const PATH_FORMATS = {
   sub: 'base64',
@@ -600,8 +878,10 @@ async function handleOutput(request, env, url) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('method not allowed', { status: 405, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   }
-  const token = await getToken(env);
-  if (!constantTimeEqual(parts[0], token)) return null;
+  const sub = await env.DB.prepare('SELECT * FROM subscriptions WHERE token = ?')
+    .bind(parts[0]).first();
+  if (!sub || !constantTimeEqual(parts[0], sub.token)) return null;
+  if (!sub.enabled) return null;
 
   let format = PATH_FORMATS[parts[1]];
   const target = url.searchParams.get('target');
@@ -612,14 +892,15 @@ async function handleOutput(request, env, url) {
     format = target;
   }
   const spec = FORMATS[format];
-  const nodes = await mergedNodes(env);
-  const body = spec.produce(nodes);
+  const remark = remarkOf(sub);
+  const nodes = await mergedNodes(env, await subscriptionSourceIds(env, sub.id));
+  const body = spec.produce(nodes, remark);
   return new Response(request.method === 'HEAD' ? null : body, {
     headers: {
       'Content-Type': spec.type,
       'Cache-Control': 'no-store',
-      'Profile-Title': `base64:${utf8B64(PROFILE_TITLE)}`,
-      'Content-Disposition': `attachment; filename="${spec.file}"; filename*=UTF-8''${encodeURIComponent(spec.titleFile)}`,
+      'Profile-Title': `base64:${utf8B64(remark)}`,
+      'Content-Disposition': `attachment; filename="${spec.file}"; filename*=UTF-8''${encodeURIComponent(`${remark}.${spec.ext}`)}`,
     },
   });
 }
@@ -673,6 +954,20 @@ export default {
       }
       if (url.pathname.startsWith('/api/')) {
         return await handleApi(request, env, url);
+      }
+      const shortMatch = url.pathname.match(/^\/s\/([A-Za-z0-9_-]{1,32})$/);
+      if (shortMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+        const row = await env.DB.prepare('SELECT * FROM short_links WHERE code = ?')
+          .bind(shortMatch[1]).first();
+        if (row) {
+          await env.DB.prepare('UPDATE short_links SET clicks = clicks + 1 WHERE id = ?')
+            .bind(row.id).run();
+          return new Response(null, {
+            status: 302,
+            headers: { Location: row.url, 'Cache-Control': 'no-store' },
+          });
+        }
+        return new Response('not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       }
       const output = await handleOutput(request, env, url);
       if (output) return output;

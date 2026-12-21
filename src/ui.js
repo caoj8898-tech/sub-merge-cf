@@ -120,6 +120,25 @@ export function adminHtml() {
   @keyframes sheet-up { from { transform: translateY(40px); opacity: .6; } to { transform: translateY(0); opacity: 1; } }
   .sheet .handle { width: 38px; height: 5px; border-radius: 999px; background: var(--sep); margin: 0 auto 14px; }
   .sheet h3 { font-size: 19px; font-weight: 700; margin-bottom: 16px; }
+  .sub-row { padding: 13px 0; border-bottom: 1px solid var(--sep); }
+  .sub-row:last-child { border-bottom: none; padding-bottom: 2px; }
+  .sub-row:first-of-type { padding-top: 2px; }
+  .sub-head { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+  .sub-head .info { flex: 1; min-width: 0; }
+  .sub-head .name { font-size: 16px; font-weight: 600; word-break: break-all; }
+  .sub-head .name .remark { color: var(--secondary); font-weight: 400; font-size: 14px; }
+  .sub-head .meta { font-size: 13px; color: var(--secondary); margin-top: 2px; line-height: 1.5; }
+  .sub-head .meta .off { color: var(--red); }
+  .chev { color: var(--secondary); font-size: 18px; flex: none; }
+  .sub-body { margin-top: 14px; }
+  .check-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--sep); cursor: pointer; }
+  .check-row:last-child { border-bottom: none; }
+  .check-row .info { flex: 1; min-width: 0; }
+  .check-row .name { font-size: 16px; }
+  .check-row .meta { font-size: 13px; color: var(--secondary); margin-top: 1px; }
+  .check { color: var(--accent); font-size: 20px; font-weight: 700; width: 24px; text-align: center; flex: none; }
+  .check.none { color: transparent; }
+  .field .hint { font-size: 13px; color: var(--secondary); margin-top: 6px; line-height: 1.5; }
   @media (max-width: 420px) {
     header h1 { font-size: 26px; }
     .qr-area { flex-direction: column; align-items: flex-start; }
@@ -158,23 +177,15 @@ export function adminHtml() {
     <div class="card">
       <div class="card-head"><h2>总览</h2></div>
       <div class="stats">
-        <div class="stat"><div class="num" id="statNodes">0</div><div class="label">合并节点</div></div>
+        <div class="stat"><div class="num" id="statSubs">0</div><div class="label">合并订阅</div></div>
         <div class="stat"><div class="num" id="statUrl">0</div><div class="label">订阅来源</div></div>
         <div class="stat"><div class="num" id="statText">0</div><div class="label">粘贴节点</div></div>
       </div>
     </div>
 
     <div class="card">
-      <div class="card-head"><h2>合并链接（按软件选一条导入）</h2></div>
-      <div class="link-row">
-        <div class="link-text" id="genericLink"></div>
-        <button class="btn btn-primary" id="genericCopy" type="button">复制</button>
-      </div>
-      <div class="qr-area">
-        <div class="qr-box"><img id="qrImg" src="/api/qr" alt="订阅二维码" width="132" height="132"></div>
-        <div class="qr-note">通用链接，备注名 <b>合并订阅</b>，小火箭 / Karing / v2rayN / NekoBox / Hiddify 扫码或粘贴导入。其它软件用下面对应的链接。</div>
-      </div>
-      <div id="formatRows" style="margin-top:14px"></div>
+      <div class="card-head"><h2>合并订阅（每人 / 每设备一条）</h2><button class="add-btn" id="addSubBtn" type="button">＋ 新建</button></div>
+      <div id="subList"></div>
     </div>
 
     <div class="card">
@@ -198,13 +209,6 @@ export function adminHtml() {
       </div>
       <div class="action">
         <div class="info">
-          <div class="title">换合并链接令牌</div>
-          <div class="desc">旧链接立刻失效，新链接在上方显示。已导入软件的节点还能连，要彻底切断，去机场重置订阅或服务器换凭证。</div>
-        </div>
-        <button class="btn btn-plain" id="rotateBtn" type="button">执行</button>
-      </div>
-      <div class="action">
-        <div class="info">
           <div class="title">改登录密码</div>
           <div class="desc">管理页登录密码，和合并链接令牌分开。</div>
         </div>
@@ -218,9 +222,48 @@ export function adminHtml() {
         <button class="btn btn-plain" id="logoutBtn" type="button">退出</button>
       </div>
     </div>
+    <div class="card">
+      <div class="card-head"><h2>格式转换（附加功能）</h2></div>
+      <div class="field">
+        <label for="convertInput">粘贴订阅链接 / 节点 / 整份配置</label>
+        <textarea id="convertInput" placeholder="粘贴机场订阅链接，或节点链接、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 配置"></textarea>
+      </div>
+      <div class="field">
+        <label>转换成</label>
+        <div class="check-row" id="convertFormatRow">
+          <div class="info"><div class="name" id="convertFormatName">Clash / Clash Meta</div>
+          <div class="meta">点这里选格式：通用 / 明文 / Clash / sing-box / Surge / Quantumult X / Loon</div></div>
+          <span class="chev">›</span>
+        </div>
+      </div>
+      <div class="form-err hidden" id="convertErr"></div>
+      <button class="btn btn-primary save-btn" id="convertBtn" type="button">转换</button>
+      <div id="convertResultWrap" class="hidden">
+        <div class="field" style="margin-top:14px">
+          <label id="convertResultLabel">转换结果</label>
+          <textarea id="convertResult" readonly></textarea>
+        </div>
+        <button class="btn btn-plain save-btn" id="convertCopy" type="button">复制结果</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>短链接（附加功能）</h2></div>
+      <div class="field">
+        <label for="shortUrl">长链接</label>
+        <input id="shortUrl" type="url" placeholder="把长链接粘贴进来，例如合并订阅链接">
+      </div>
+      <div class="field">
+        <label for="shortCode">自定义后缀（可选）</label>
+        <input id="shortCode" type="text" placeholder="留空自动生成，例如填 zhangsan 就是 /s/zhangsan">
+      </div>
+      <div class="form-err hidden" id="shortErr"></div>
+      <button class="btn btn-primary save-btn" id="shortBtn" type="button">生成短链接</button>
+      <div id="shortList" style="margin-top:8px"></div>
+    </div>
   </div>
 
-  <footer><span id="footerVersion">v1.0.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.1.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -229,6 +272,9 @@ export function adminHtml() {
 'use strict';
 var state = null;
 var setupMode = false;
+var expandedSubId = null;
+var formatsOpenId = null;
+var convertTarget = 'clash';
 
 /* ---------- Beijing time + theme ---------- */
 function bjNow() { return new Date(Date.now() + 8 * 3600 * 1000); }
@@ -413,26 +459,74 @@ function sourceRow(s) {
     + '</div>';
 }
 
+function subRow(sub) {
+  var expanded = expandedSubId === sub.id;
+  var remarkNote = sub.remark && sub.remark !== sub.name
+    ? ' <span class="remark">备注名「' + esc(sub.remark) + '」</span>' : '';
+  var meta = '备注名「' + esc(sub.remarkText) + '」 · ' + sub.nodeCount + ' 个节点 · 包含 '
+    + sub.sourceIds.length + ' 个来源';
+  if (!sub.enabled) meta += ' · <span class="off">已停用，链接拉不到更新</span>';
+  var html = '<div class="sub-row"><div class="sub-head" data-sub-head="' + sub.id + '">'
+    + '<div class="info"><div class="name">' + esc(sub.name) + remarkNote + '</div>'
+    + '<div class="meta">' + meta + '</div></div>'
+    + '<label class="switch"><input type="checkbox" data-sub-toggle="' + sub.id + '"'
+    + (sub.enabled ? ' checked' : '') + '><span class="track"></span><span class="knob"></span></label>'
+    + '<button class="edit" type="button" data-sub-edit="' + sub.id + '">编辑</button>'
+    + '<button class="del" type="button" data-sub-del="' + sub.id + '">删除</button>'
+    + '<span class="chev">' + (expanded ? '⌄' : '›') + '</span></div>';
+  if (expanded) {
+    html += '<div class="sub-body">'
+      + '<div class="link-row"><div class="link-text">' + esc(sub.links.generic) + '</div>'
+      + '<button class="btn btn-primary" type="button" data-copy="' + esc(sub.links.generic) + '">复制</button></div>'
+      + '<div class="qr-area"><div class="qr-box"><img src="/api/qr?id=' + sub.id + '&t=' + Date.now()
+      + '" alt="订阅二维码" width="132" height="132"></div>'
+      + '<div class="qr-note">通用链接，备注名 <b>' + esc(sub.remarkText)
+      + '</b>，小火箭 / Karing / v2rayN / NekoBox / Hiddify 扫码或粘贴导入。其它软件点下面展开对应的链接。</div></div>'
+      + '<div class="action" style="border-bottom:none;padding-bottom:2px;cursor:pointer" data-fmt-toggle="' + sub.id + '">'
+      + '<div class="info"><div class="title" style="font-size:15px">其它软件格式链接</div>'
+      + '<div class="desc">明文 / Clash / sing-box / Surge / Quantumult X / Loon，点开再复制</div></div>'
+      + '<span class="chev">' + (formatsOpenId === sub.id ? '⌄' : '›') + '</span></div>';
+    if (formatsOpenId === sub.id) {
+      FORMATS.slice(1).forEach(function (f) {
+        var link = sub.links[f[0]] || '';
+        var short = link.length > 34 ? '…' + link.slice(-33) : link;
+        html += '<div class="out-row"><div class="fmt"><div class="t">' + esc(f[1]) + '</div>'
+          + '<div class="d" title="' + esc(link) + '">' + esc(f[2]) + ' · ' + esc(short) + '</div></div>'
+          + '<button class="copy" type="button" data-copy="' + esc(link) + '">复制</button></div>';
+      });
+    }
+    html += '<div class="action" style="border-top:1px solid var(--sep);margin-top:6px">'
+      + '<div class="info"><div class="title">换这条的令牌</div>'
+      + '<div class="desc">旧链接立刻失效，只影响这一条。已导入软件的节点还能连，要彻底切断，去机场重置订阅或服务器换凭证。</div></div>'
+      + '<button class="btn btn-plain" type="button" data-sub-rotate="' + sub.id + '">执行</button></div>'
+      + '</div>';
+  }
+  return html + '</div>';
+}
+
+function shortRow(link) {
+  var shortText = link.shortUrl.replace(/^https?:\\/\\//, '');
+  return '<div class="row"><div class="info"><div class="name">' + esc(shortText) + '</div>'
+    + '<div class="meta">指向 ' + esc(truncate(link.url, 56)) + ' · 已打开 ' + link.clicks + ' 次</div></div>'
+    + '<button class="edit" type="button" data-copy="' + esc(link.shortUrl) + '">复制</button>'
+    + '<button class="del" type="button" data-short-del="' + link.id + '">删除</button></div>';
+}
+
 function render() {
   if (!state) return;
   document.getElementById('authView').classList.add('hidden');
   document.getElementById('mainView').classList.remove('hidden');
   document.getElementById('footerVersion').textContent = 'v' + (state.version || '1.0');
-  document.getElementById('statNodes').textContent = state.totals.nodes;
+  document.getElementById('statSubs').textContent = state.totals.subscriptions;
   document.getElementById('statUrl').textContent = state.totals.urlSources;
   document.getElementById('statText').textContent = state.totals.textSources;
-  document.getElementById('genericLink').textContent = state.links.generic;
-  document.getElementById('qrImg').src = '/api/qr?t=' + Date.now();
-
-  var rows = '';
-  FORMATS.forEach(function (f) {
-    var link = state.links[f[0]] || '';
-    var short = link.length > 34 ? '…' + link.slice(-33) : link;
-    rows += '<div class="out-row"><div class="fmt"><div class="t">' + esc(f[1]) + '</div>'
-      + '<div class="d" title="' + esc(link) + '">' + esc(f[2]) + ' · ' + esc(short) + '</div></div>'
-      + '<button class="copy" type="button" data-copy="' + esc(link) + '">复制</button></div>';
-  });
-  document.getElementById('formatRows').innerHTML = rows;
+  if (expandedSubId === null && state.subscriptions.length) {
+    expandedSubId = state.subscriptions[0].id;
+  }
+  document.getElementById('subList').innerHTML = state.subscriptions.length
+    ? state.subscriptions.map(subRow).join('')
+    : '<div class="empty">还没有合并订阅。点右上角「＋ 新建」，给每人或每台设备建一条。</div>';
+  document.getElementById('shortList').innerHTML = (state.shortLinks || []).map(shortRow).join('');
 
   var urls = state.sources.filter(function (s) { return s.kind === 'url'; });
   var texts = state.sources.filter(function (s) { return s.kind === 'text'; });
@@ -519,33 +613,135 @@ function openSourceSheet(kind, source) {
   });
 }
 
+
+function openSubSheet(sub) {
+  var selected = {};
+  if (sub) sub.sourceIds.forEach(function (id) { selected[id] = true; });
+  var checks = state.sources.map(function (s) {
+    var kindLabel = s.kind === 'url' ? '订阅来源' : '粘贴节点';
+    return '<div class="check-row" data-check-source="' + s.id + '">'
+      + '<div class="info"><div class="name">' + esc(s.name) + '</div>'
+      + '<div class="meta">' + kindLabel + ' · ' + (s.lastCount || 0) + ' 个节点'
+      + (s.enabled ? '' : ' · 来源已关') + '</div></div>'
+      + '<span class="check' + (selected[s.id] ? '' : ' none') + '">✓</span></div>';
+  }).join('');
+  if (!state.sources.length) {
+    checks = '<div class="empty">还没有来源。先在下面添加订阅来源或粘贴节点，再回来勾选。</div>';
+  }
+  var body = field('fSubName', '名称', sub && sub.name, '例如：张三 / 手机 / 电脑')
+    + '<div class="field"><label for="fSubRemark">备注名（可选）</label>'
+    + '<input id="fSubRemark" type="text" value="' + esc(sub ? sub.remark : '')
+    + '" placeholder="留空自动用上面的名称">'
+    + '<div class="hint">导入软件时显示的名字。不填就自动用名称，填了就用你填的。</div></div>'
+    + '<div class="field"><label>包含哪些来源</label>' + checks + '</div>';
+  openSheet(sub ? '编辑合并订阅' : '新建合并订阅', body, function () {
+    var name = val('fSubName');
+    if (!name) throw new Error('请填写名称');
+    var payload = {
+      name: name,
+      remark: val('fSubRemark'),
+      sourceIds: Object.keys(selected).filter(function (id) { return selected[id]; })
+        .map(function (id) { return Number(id); })
+    };
+    if (sub) return api('/api/subscriptions/' + sub.id, { method: 'PUT', body: payload });
+    return api('/api/subscriptions', { method: 'POST', body: payload })
+      .then(function (data) {
+        if (data.subscription) expandedSubId = data.subscription.id;
+      });
+  });
+  document.querySelectorAll('[data-check-source]').forEach(function (row) {
+    row.addEventListener('click', function () {
+      var id = row.getAttribute('data-check-source');
+      selected[id] = !selected[id];
+      row.querySelector('.check').classList.toggle('none', !selected[id]);
+    });
+  });
+}
+
+document.getElementById('addSubBtn').addEventListener('click', function () { openSubSheet(null); });
 document.getElementById('addUrlBtn').addEventListener('click', function () { openSourceSheet('url', null); });
 document.getElementById('addTextBtn').addEventListener('click', function () { openSourceSheet('text', null); });
-document.getElementById('genericCopy').addEventListener('click', function () {
-  if (state) copyText(state.links.generic, this);
-});
 
 /* Delegated clicks: copy rows, edit, delete; toggle switches. */
 document.getElementById('mainView').addEventListener('click', function (e) {
   var t = e.target;
   if (t.hasAttribute('data-copy')) { copyText(t.getAttribute('data-copy'), t); return; }
+  if (!state) return;
+  var subEditId = t.getAttribute('data-sub-edit');
+  var subDelId = t.getAttribute('data-sub-del');
+  var subRotateId = t.getAttribute('data-sub-rotate');
+  var fmtToggleId = t.getAttribute('data-fmt-toggle')
+    || (t.closest && t.closest('[data-fmt-toggle]')
+      ? t.closest('[data-fmt-toggle]').getAttribute('data-fmt-toggle') : null);
+  var shortDelId = t.getAttribute('data-short-del');
+  if (subEditId) {
+    var subToEdit = state.subscriptions.filter(function (x) { return String(x.id) === subEditId; })[0];
+    if (subToEdit) openSubSheet(subToEdit);
+    return;
+  }
+  if (subDelId) {
+    var subToDel = state.subscriptions.filter(function (x) { return String(x.id) === subDelId; })[0];
+    if (subToDel && confirm('删除合并订阅「' + subToDel.name + '」？它的链接立刻失效，已导入软件的节点还能连。')) {
+      api('/api/subscriptions/' + subDelId, { method: 'DELETE' })
+        .then(loadState)
+        .catch(function (err) { alert(err.message); });
+    }
+    return;
+  }
+  if (subRotateId) {
+    var subToRotate = state.subscriptions.filter(function (x) { return String(x.id) === subRotateId; })[0];
+    if (subToRotate && confirm('换「' + subToRotate.name + '」这条的令牌？旧链接立刻失效，只影响这一条。')) {
+      api('/api/subscriptions/' + subRotateId + '/rotate-token', { method: 'POST', body: {} })
+        .then(loadState)
+        .catch(function (err) { alert(err.message); });
+    }
+    return;
+  }
+  if (fmtToggleId) {
+    formatsOpenId = formatsOpenId === Number(fmtToggleId) ? null : Number(fmtToggleId);
+    render();
+    return;
+  }
+  if (shortDelId) {
+    if (confirm('删除这个短链接？删掉后短链接就打不开了。')) {
+      api('/api/short-links/' + shortDelId, { method: 'DELETE' })
+        .then(loadState)
+        .catch(function (err) { alert(err.message); });
+    }
+    return;
+  }
   var editId = t.getAttribute('data-edit');
   var delId = t.getAttribute('data-del');
-  if (editId && state) {
+  if (editId) {
     var s = state.sources.filter(function (x) { return String(x.id) === editId; })[0];
     if (s) openSourceSheet(s.kind, s);
+    return;
   }
-  if (delId && state) {
+  if (delId) {
     var src = state.sources.filter(function (x) { return String(x.id) === delId; })[0];
     if (src && confirm('删除「' + src.name + '」？删除后它的节点不再计入合并。')) {
       api('/api/sources/' + delId, { method: 'DELETE' })
         .then(loadState)
         .catch(function (err) { alert(err.message); });
     }
+    return;
+  }
+  var head = t.closest ? t.closest('[data-sub-head]') : null;
+  if (head && !t.closest('.switch')) {
+    var headId = Number(head.getAttribute('data-sub-head'));
+    expandedSubId = expandedSubId === headId ? null : headId;
+    render();
   }
 });
 document.getElementById('mainView').addEventListener('change', function (e) {
   var t = e.target;
+  var subId = t.getAttribute('data-sub-toggle');
+  if (subId) {
+    api('/api/subscriptions/' + subId, { method: 'PUT', body: { enabled: t.checked } })
+      .then(loadState)
+      .catch(function (err) { alert(err.message); loadState(); });
+    return;
+  }
   var id = t.getAttribute('data-toggle');
   if (!id) return;
   api('/api/sources/' + id, { method: 'PUT', body: { enabled: t.checked } })
@@ -563,12 +759,6 @@ document.getElementById('refreshBtn').addEventListener('click', function () {
     .catch(function (e) { alert(e.message); })
     .then(function () { btn.disabled = false; btn.textContent = '刷新'; });
 });
-document.getElementById('rotateBtn').addEventListener('click', function () {
-  if (!confirm('换合并链接令牌？旧链接立刻失效，所有软件里都要换成上方的新链接。')) return;
-  api('/api/rotate-token', { method: 'POST', body: {} })
-    .then(loadState)
-    .catch(function (e) { alert(e.message); });
-});
 document.getElementById('passwordBtn').addEventListener('click', function () {
   var body = field('fCurrent', '当前密码', '', '', 'password')
     + field('fNew', '新密码', '', '', 'password')
@@ -585,6 +775,83 @@ document.getElementById('logoutBtn').addEventListener('click', function () {
   api('/api/logout', { method: 'POST', body: {} })
     .then(function () { state = null; showAuth(false); })
     .catch(function (e) { alert(e.message); });
+});
+
+/* ---------- format converter ---------- */
+var CONVERT_FORMATS = [
+  ['base64', '通用（base64）'],
+  ['plain', '明文节点列表'],
+  ['clash', 'Clash / Clash Meta'],
+  ['singbox', 'sing-box'],
+  ['surge', 'Surge'],
+  ['quantumultx', 'Quantumult X'],
+  ['loon', 'Loon']
+];
+document.getElementById('convertFormatRow').addEventListener('click', function () {
+  var rows = CONVERT_FORMATS.map(function (f) {
+    return '<div class="check-row" data-convert-format="' + f[0] + '">'
+      + '<div class="info"><div class="name">' + esc(f[1]) + '</div></div>'
+      + '<span class="check' + (convertTarget === f[0] ? '' : ' none') + '">✓</span></div>';
+  }).join('');
+  openSheet('转换成', rows, function () { return Promise.resolve(); }, '完成');
+  document.querySelectorAll('[data-convert-format]').forEach(function (row) {
+    row.addEventListener('click', function () {
+      convertTarget = row.getAttribute('data-convert-format');
+      var label = CONVERT_FORMATS.filter(function (f) { return f[0] === convertTarget; })[0][1];
+      document.getElementById('convertFormatName').textContent = label;
+      closeSheet();
+    });
+  });
+});
+document.getElementById('convertBtn').addEventListener('click', function () {
+  var btn = this;
+  var errEl = document.getElementById('convertErr');
+  errEl.classList.add('hidden');
+  btn.disabled = true;
+  btn.textContent = '转换中…';
+  api('/api/convert', {
+    method: 'POST',
+    body: { content: document.getElementById('convertInput').value, target: convertTarget }
+  }).then(function (data) {
+    document.getElementById('convertResultLabel').textContent = '转换结果 · ' + data.count + ' 个节点';
+    document.getElementById('convertResult').value = data.result;
+    document.getElementById('convertResultWrap').classList.remove('hidden');
+  }).catch(function (e) {
+    errEl.textContent = e.message;
+    errEl.classList.remove('hidden');
+  }).then(function () {
+    btn.disabled = false;
+    btn.textContent = '转换';
+  });
+});
+document.getElementById('convertCopy').addEventListener('click', function () {
+  copyText(document.getElementById('convertResult').value, this);
+});
+
+/* ---------- short links ---------- */
+document.getElementById('shortBtn').addEventListener('click', function () {
+  var btn = this;
+  var errEl = document.getElementById('shortErr');
+  errEl.classList.add('hidden');
+  btn.disabled = true;
+  btn.textContent = '生成中…';
+  api('/api/short-links', {
+    method: 'POST',
+    body: {
+      url: document.getElementById('shortUrl').value.trim(),
+      code: document.getElementById('shortCode').value.trim()
+    }
+  }).then(function () {
+    document.getElementById('shortUrl').value = '';
+    document.getElementById('shortCode').value = '';
+    return loadState();
+  }).catch(function (e) {
+    errEl.textContent = e.message;
+    errEl.classList.remove('hidden');
+  }).then(function () {
+    btn.disabled = false;
+    btn.textContent = '生成短链接';
+  });
 });
 
 loadState();

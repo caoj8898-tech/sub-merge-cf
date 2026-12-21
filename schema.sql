@@ -22,3 +22,27 @@ CREATE TABLE IF NOT EXISTS sources (
   parsed_nodes TEXT DEFAULT '[]',
   content_hash TEXT DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT,
+  remark TEXT DEFAULT '',
+  token TEXT UNIQUE,
+  enabled INTEGER DEFAULT 1,
+  sort INTEGER DEFAULT 0,
+  created_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS subscription_sources (
+  subscription_id INTEGER,
+  source_id INTEGER,
+  PRIMARY KEY (subscription_id, source_id)
+);
+
+CREATE TABLE IF NOT EXISTS short_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT UNIQUE,
+  url TEXT,
+  clicks INTEGER DEFAULT 0,
+  created_at INTEGER
+);

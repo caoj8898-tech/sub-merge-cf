@@ -254,10 +254,10 @@ export function produceLinks(nodes) {
   return out;
 }
 
-export function producePlain(nodes) {
-  return `#profile-title: 合并订阅\n${produceLinks(nodes).join('\n')}\n`;
+export function producePlain(nodes, title) {
+  return `#profile-title: ${title || '合并订阅'}\n${produceLinks(nodes).join('\n')}\n`;
 }
 
-export function produceBase64(nodes) {
-  return b64Bytes(producePlain(nodes));
+export function produceBase64(nodes, title) {
+  return b64Bytes(producePlain(nodes, title));
 }
