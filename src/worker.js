@@ -1,4 +1,4 @@
-// sub-merge-cf v1.3.1 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.3.2 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -16,7 +16,7 @@ import {
 } from './rules.js';
 import { qrSvg } from './qr.js';
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;

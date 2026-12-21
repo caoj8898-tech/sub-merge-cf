@@ -205,7 +205,7 @@ export function adminHtml() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h2>格式转换（附加功能）</h2></div>
+      <div class="card-head"><h2>格式转换</h2></div>
       <div class="field">
         <label for="convertInput">粘贴订阅链接 / 节点 / 整份配置</label>
         <textarea id="convertInput" placeholder="粘贴订阅链接或节点内容，节点链接和订阅链接也可混粘"></textarea>
@@ -230,7 +230,7 @@ export function adminHtml() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h2>短链接（附加功能）</h2></div>
+      <div class="card-head"><h2>短链接</h2></div>
       <div class="field">
         <label for="shortUrl">长链接</label>
         <input id="shortUrl" type="url" placeholder="把长链接粘贴进来，例如合并订阅链接">
@@ -270,7 +270,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.3.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.3.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
