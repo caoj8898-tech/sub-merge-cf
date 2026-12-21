@@ -1,4 +1,4 @@
-// sub-merge-cf v1.4.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.4.1 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -15,8 +15,9 @@ import {
   parseInstructions, validateRegexOptions, applyCleanupRules, hasCleanupRules,
 } from './rules.js';
 import { qrSvg } from './qr.js';
+import { ICONS } from './icons.js';
 
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -291,7 +292,8 @@ function cleanSourceIds(value) {
 
 /* ---------------- short links ---------------- */
 
-const RESERVED_CODES = new Set(['admin', 'api', 's', 'manifest.webmanifest', 'icon.svg']);
+const RESERVED_CODES = new Set(['admin', 'api', 's', 'manifest.webmanifest', 'icon.svg',
+  'favicon.ico', 'favicon.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png']);
 function randomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
   const bytes = randomBytes(6);
@@ -1136,16 +1138,6 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     try {
-      await ensureSchema(env);
-
-      if (url.pathname === '/') {
-        return new Response('服务正常', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-      }
-      if (url.pathname === '/admin') {
-        return new Response(adminHtml(), {
-          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
-        });
-      }
       if (url.pathname === '/manifest.webmanifest') {
         return json({
           name: PROFILE_TITLE,
@@ -1154,12 +1146,38 @@ export default {
           display: 'standalone',
           background_color: '#f2f2f7',
           theme_color: '#007aff',
-          icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }],
+          icons: [
+            { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+            { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+            { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' },
+          ],
+        });
+      }
+      const iconRoute = {
+        '/favicon.ico': 64, '/favicon.png': 64, '/apple-touch-icon.png': 180,
+        '/icon-192.png': 192, '/icon-512.png': 512,
+      }[url.pathname];
+      if (iconRoute) {
+        const bin = atob(ICONS[iconRoute]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Response(bytes, {
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' },
         });
       }
       if (url.pathname === '/icon.svg') {
         return new Response(ICON_SVG, {
           headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' },
+        });
+      }
+      await ensureSchema(env);
+
+      if (url.pathname === '/') {
+        return new Response('服务正常', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      }
+      if (url.pathname === '/admin') {
+        return new Response(adminHtml(), {
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
         });
       }
       if (url.pathname.startsWith('/api/')) {
