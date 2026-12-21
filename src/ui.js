@@ -185,7 +185,7 @@ export function adminHtml() {
       <div class="stats">
         <div class="stat"><div class="num" id="statSubs">0</div><div class="label">合并订阅</div></div>
         <div class="stat"><div class="num" id="statUrl">0</div><div class="label">订阅来源</div></div>
-        <div class="stat"><div class="num" id="statText">0</div><div class="label">粘贴节点</div></div>
+        <div class="stat"><div class="num" id="statText">0</div><div class="label">混合粘贴</div></div>
       </div>
     </div>
 
@@ -214,7 +214,7 @@ export function adminHtml() {
         <label>转换成</label>
         <div class="check-row" id="convertFormatRow">
           <div class="info"><div class="name" id="convertFormatName">Clash / Clash Meta</div>
-          <div class="meta">点这里选格式：通用（Shadowrocket / Karing / v2rayN）/ 明文 / Clash / sing-box / Surge / Quantumult X / Loon</div></div>
+          <div class="meta">点这里选格式：通用 / 明文 / Clash / sing-box / Surge / Quantumult X / Loon</div></div>
           <span class="chev">›</span>
         </div>
       </div>
@@ -270,7 +270,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.3.4</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.3.5</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -432,8 +432,8 @@ document.getElementById('authConfirm').addEventListener('keydown', function (e) 
 
 /* ---------- render ---------- */
 var FORMATS = [
-  ['generic', '通用（base64）', '…/sub · Shadowrocket（小火箭）/ Karing / v2rayN 等用这个'],
-  ['plain', '明文节点列表', '…/sub.txt · 一行一个节点链接，Shadowrocket / Karing / v2rayN 也可导入'],
+  ['generic', '通用（base64）', '…/sub · 和上面通用链接一样'],
+  ['plain', '明文节点列表', '…/sub.txt · 一行一个节点链接'],
   ['clash', 'Clash / Clash Meta', '…/clash · YAML 配置'],
   ['singbox', 'sing-box', '…/singbox · JSON 配置'],
   ['surge', 'Surge', '…/surge · Surge 配置'],
@@ -496,8 +496,8 @@ function subRow(sub) {
       + '<button class="btn btn-primary" type="button" data-copy="' + esc(sub.links.generic) + '">复制</button></div>'
       + '<div class="qr-area"><div class="qr-box"><img src="/api/qr?id=' + sub.id + '&t=' + Date.now()
       + '" alt="订阅二维码" width="132" height="132"></div>'
-      + '<div class="qr-note">通用链接（Shadowrocket / Karing / v2rayN 用这个），备注名 <b>' + esc(sub.remarkText)
-      + '</b>，小火箭 / Karing / v2rayN / NekoBox / Hiddify 扫码或粘贴导入。其它软件点下面展开对应的链接。</div></div>'
+      + '<div class="qr-note">通用链接，备注名 <b>' + esc(sub.remarkText)
+      + '</b>，Shadowrocket（小火箭）/ Karing / v2rayN / NekoBox / Hiddify 扫码或粘贴导入。其它软件点下面展开对应的链接。</div></div>'
       + '<div class="action" style="border-bottom:none;padding-bottom:2px;cursor:pointer" data-fmt-toggle="' + sub.id + '">'
       + '<div class="info"><div class="title" style="font-size:15px">其它软件格式链接</div>'
       + '<div class="desc">明文 / Clash / sing-box / Surge / Quantumult X / Loon，点开再复制</div></div>'
@@ -939,7 +939,7 @@ document.getElementById('logoutBtn').addEventListener('click', function () {
 /* ---------- format converter ---------- */
 var CONVERT_FORMATS = [
   ['base64', '通用（base64）· Shadowrocket / Karing / v2rayN'],
-  ['plain', '明文节点列表 · Shadowrocket / Karing / v2rayN 也可导入'],
+  ['plain', '明文节点列表'],
   ['clash', 'Clash / Clash Meta'],
   ['singbox', 'sing-box'],
   ['surge', 'Surge'],
