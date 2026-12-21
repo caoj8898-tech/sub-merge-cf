@@ -139,6 +139,12 @@ export function adminHtml() {
   .check { color: var(--accent); font-size: 20px; font-weight: 700; width: 24px; text-align: center; flex: none; }
   .check.none { color: transparent; }
   .field .hint { font-size: 13px; color: var(--secondary); margin-top: 6px; line-height: 1.5; }
+  .preview { background: var(--code-bg); border-radius: 10px; padding: 12px; font-size: 14px; line-height: 1.9; word-break: break-all; }
+  .preview .before { color: var(--secondary); }
+  .preview .arrow { color: var(--accent); font-weight: 700; }
+  .preview .gone { color: var(--red); }
+  .preset-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .preset { border: none; background: var(--code-bg); color: var(--accent); font-size: 13px; font-weight: 600; border-radius: 999px; padding: 6px 12px; cursor: pointer; font-family: inherit; }
   @media (max-width: 420px) {
     header h1 { font-size: 26px; }
     .qr-area { flex-direction: column; align-items: flex-start; }
@@ -263,7 +269,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.1.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.2.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -436,8 +442,11 @@ var FORMATS = [
 
 function sourceRow(s) {
   var meta = '';
+  var countText = s.hasRules
+    ? '过滤后 ' + s.displayCount + ' 个节点（原 ' + (s.lastCount || 0) + ' 个）'
+    : (s.lastCount || 0) + ' 个节点';
   if (s.kind === 'url') {
-    meta += (s.lastCount || 0) + ' 个节点';
+    meta += countText;
     if (s.lastFetchAt) meta += ' · 上次拉取 ' + relTime(s.lastFetchAt) + '（北京时间 ' + bjDateTime(s.lastFetchAt) + '）';
     else meta += ' · 还没拉取过';
     if (s.lastStatus && s.lastStatus.indexOf('error') === 0) {
@@ -445,7 +454,7 @@ function sourceRow(s) {
     }
     meta += '<br>' + esc(truncate(s.content, 72));
   } else {
-    meta += (s.lastCount || 0) + ' 个节点';
+    meta += countText;
     var firstLine = String(s.content || '').split('\\n')[0];
     meta += '<br>' + esc(truncate(firstLine, 72));
   }
@@ -598,12 +607,40 @@ function openSourceSheet(kind, source) {
       + '<textarea id="fContent" placeholder="支持粘贴：单个或多个节点链接（一行一个）、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 整份配置">'
       + esc(source ? source.content : '') + '</textarea></div>';
   }
+  body += '<div class="field"><label for="fRules">节点清理（用大白话写想去掉什么，可选）</label>'
+    + '<textarea id="fRules" style="min-height:80px" placeholder="例如：去掉开头的[机场A]，去掉结尾的数字，去掉所有emoji，排除剩余流量和官网">'
+    + esc(source ? source.rules : '') + '</textarea>'
+    + '<div class="preset-row">'
+    + '<button class="preset" type="button" data-preset="排除剩余流量、官网、过期、续费、套餐、到期">排除信息节点</button>'
+    + '<button class="preset" type="button" data-preset="去掉所有emoji">去掉 emoji</button>'
+    + '<button class="preset" type="button" data-preset="去掉结尾的数字">去掉结尾数字</button>'
+    + '<button class="preset" type="button" data-preset="去掉所有空格，去掉所有符号">去掉空格和符号</button>'
+    + '</div>'
+    + '<div class="hint">能听懂：去掉开头/结尾/中间/所有的字或符号、去掉数字/字母/符号/空格/括号内容、把A换成B、只保留、排除。一句一条或逗号分开。</div></div>'
+    + '<div class="field" id="previewWrap"><label id="previewLabel">效果预览</label>'
+    + '<div class="preview" id="previewBox">'
+    + (source ? '正在生成预览…' : '保存来源后，编辑时这里会演示改前改后。')
+    + '</div></div>'
+    + '<div class="field"><label>高级选项（正则）</label>'
+    + '<div class="check-row" id="advancedToggle"><div class="info"><div class="name">正则过滤和重命名</div>'
+    + '<div class="meta">懂正则再用，平时不用碰。点开填写</div></div><span class="chev" id="advancedChev">›</span></div>'
+    + '<div id="advancedBody" class="hidden" style="margin-top:12px">'
+    + field('fExcludeRegex', '排除正则', source && source.excludeRegex, '节点名匹配上就去掉，例如 过期|续费')
+    + field('fIncludeRegex', '只保留正则', source && source.includeRegex, '只留匹配上的，例如 香港|日本')
+    + '<div class="field"><label for="fRenameRules">重命名规则（一行一条）</label>'
+    + '<textarea id="fRenameRules" style="min-height:80px" placeholder="查找正则 => 替换成">'
+    + esc(source ? source.renameRules : '') + '</textarea></div>'
+    + '</div></div>';
   openSheet(title, body, function () {
     var payload = {
       name: val('fName'),
       kind: kind,
       content: document.getElementById('fContent').value.trim(),
-      prefix: val('fPrefix')
+      prefix: val('fPrefix'),
+      rules: document.getElementById('fRules').value.trim(),
+      excludeRegex: val('fExcludeRegex'),
+      includeRegex: val('fIncludeRegex'),
+      renameRules: document.getElementById('fRenameRules').value.trim()
     };
     if (isUrl) payload.userAgent = val('fUa');
     if (!payload.name) throw new Error('请填写名称');
@@ -611,12 +648,67 @@ function openSourceSheet(kind, source) {
     if (source) return api('/api/sources/' + source.id, { method: 'PUT', body: payload });
     return api('/api/sources', { method: 'POST', body: payload });
   });
+  var advancedOpen = !!(source && (source.excludeRegex || source.includeRegex || source.renameRules));
+  function applyAdvanced() {
+    document.getElementById('advancedBody').classList.toggle('hidden', !advancedOpen);
+    document.getElementById('advancedChev').textContent = advancedOpen ? '⌄' : '›';
+  }
+  applyAdvanced();
+  document.getElementById('advancedToggle').addEventListener('click', function () {
+    advancedOpen = !advancedOpen;
+    applyAdvanced();
+  });
+  document.querySelectorAll('[data-preset]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var ta = document.getElementById('fRules');
+      var text = btn.getAttribute('data-preset');
+      ta.value = ta.value.trim() ? ta.value.trim() + '，' + text : text;
+      schedulePreview();
+    });
+  });
+  var previewTimer = null;
+  function schedulePreview() {
+    if (!source) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(runPreview, 500);
+  }
+  function runPreview() {
+    api('/api/preview-rules', {
+      method: 'POST',
+      body: {
+        sourceId: source.id,
+        rules: document.getElementById('fRules').value,
+        excludeRegex: val('fExcludeRegex'),
+        includeRegex: val('fIncludeRegex'),
+        renameRules: document.getElementById('fRenameRules').value
+      }
+    }).then(function (data) {
+      var label = document.getElementById('previewLabel');
+      var box = document.getElementById('previewBox');
+      if (!label || !box) return;
+      label.textContent = '效果预览 · 过滤后 ' + data.kept + ' 个节点（原 ' + data.total + ' 个）';
+      var html = '';
+      if (data.errors.length) {
+        html += '<div class="gone">' + esc(data.errors[0]) + '</div>';
+      }
+      html += data.examples.map(function (ex) {
+        return '<div><span class="before">' + esc(ex.before) + '</span> <span class="arrow">→</span> '
+          + (ex.after === null ? '<span class="gone">去掉</span>' : esc(ex.after)) + '</div>';
+      }).join('');
+      box.innerHTML = html || '还没有节点可预览。';
+    }).catch(function () { /* preview is best-effort */ });
+  }
+  ['fRules', 'fExcludeRegex', 'fIncludeRegex', 'fRenameRules'].forEach(function (id) {
+    document.getElementById(id).addEventListener('input', schedulePreview);
+  });
+  if (source) runPreview();
 }
 
 
-function openSubSheet(sub) {
+function openSubSheet(sub, draft) {
   var selected = {};
-  if (sub) sub.sourceIds.forEach(function (id) { selected[id] = true; });
+  if (draft) selected = draft.selected;
+  else if (sub) sub.sourceIds.forEach(function (id) { selected[id] = true; });
   var checks = state.sources.map(function (s) {
     var kindLabel = s.kind === 'url' ? '订阅来源' : '粘贴节点';
     return '<div class="check-row" data-check-source="' + s.id + '">'
@@ -628,18 +720,41 @@ function openSubSheet(sub) {
   if (!state.sources.length) {
     checks = '<div class="empty">还没有来源。先在下面添加订阅来源或粘贴节点，再回来勾选。</div>';
   }
-  var body = field('fSubName', '名称', sub && sub.name, '例如：张三 / 手机 / 电脑')
+  var dedupeChoice = draft ? draft.dedupe : (sub ? (sub.dedupe || 'connection') : 'connection');
+  var sortChoice = draft ? draft.sort : (sub ? (sub.sortNodes || 'original') : 'original');
+  var DEDUPE_LABELS = {
+    connection: ['按连接去重', '同一个节点出现多次只留一个，名字不同也算重复'],
+    name: ['按名称去重', '名字相同的只留一个'],
+    none: ['不去重', '重复节点也全部保留']
+  };
+  var SORT_LABELS = {
+    original: ['原顺序', '按来源和原订阅顺序'],
+    name: ['按名称排序', '节点名排好序再输出']
+  };
+  var body = field('fSubName', '名称', draft ? draft.name : (sub && sub.name), '例如：张三 / 手机 / 电脑')
     + '<div class="field"><label for="fSubRemark">备注名（可选）</label>'
-    + '<input id="fSubRemark" type="text" value="' + esc(sub ? sub.remark : '')
+    + '<input id="fSubRemark" type="text" value="' + esc(draft ? draft.remark : (sub ? sub.remark : ''))
     + '" placeholder="留空自动用上面的名称">'
     + '<div class="hint">导入软件时显示的名字。不填就自动用名称，填了就用你填的。</div></div>'
-    + '<div class="field"><label>包含哪些来源</label>' + checks + '</div>';
+    + '<div class="field"><label>包含哪些来源</label>' + checks + '</div>'
+    + '<div class="field"><label>去重方式</label>'
+    + '<div class="check-row" id="dedupeRow"><div class="info"><div class="name" id="dedupeName">'
+    + esc(DEDUPE_LABELS[dedupeChoice][0]) + '</div>'
+    + '<div class="meta" id="dedupeDesc">' + esc(DEDUPE_LABELS[dedupeChoice][1]) + '</div></div>'
+    + '<span class="chev">›</span></div></div>'
+    + '<div class="field"><label>节点排序</label>'
+    + '<div class="check-row" id="sortRow"><div class="info"><div class="name" id="sortName">'
+    + esc(SORT_LABELS[sortChoice][0]) + '</div>'
+    + '<div class="meta" id="sortDesc">' + esc(SORT_LABELS[sortChoice][1]) + '</div></div>'
+    + '<span class="chev">›</span></div></div>';
   openSheet(sub ? '编辑合并订阅' : '新建合并订阅', body, function () {
     var name = val('fSubName');
     if (!name) throw new Error('请填写名称');
     var payload = {
       name: name,
       remark: val('fSubRemark'),
+      dedupe: dedupeChoice,
+      sortNodes: sortChoice,
       sourceIds: Object.keys(selected).filter(function (id) { return selected[id]; })
         .map(function (id) { return Number(id); })
     };
@@ -654,6 +769,42 @@ function openSubSheet(sub) {
       var id = row.getAttribute('data-check-source');
       selected[id] = !selected[id];
       row.querySelector('.check').classList.toggle('none', !selected[id]);
+    });
+  });
+  function captureDraft() {
+    return {
+      name: val('fSubName'),
+      remark: val('fSubRemark'),
+      selected: selected,
+      dedupe: dedupeChoice,
+      sort: sortChoice
+    };
+  }
+  function optionSheet(title, labels, current, onPick) {
+    var draft = captureDraft();
+    var rows = Object.keys(labels).map(function (key) {
+      return '<div class="check-row" data-option="' + key + '">'
+        + '<div class="info"><div class="name">' + esc(labels[key][0]) + '</div>'
+        + '<div class="meta">' + esc(labels[key][1]) + '</div></div>'
+        + '<span class="check' + (current === key ? '' : ' none') + '">✓</span></div>';
+    }).join('');
+    openSheet(title, rows, function () { return Promise.resolve(); }, '完成');
+    document.querySelectorAll('[data-option]').forEach(function (row) {
+      row.addEventListener('click', function () {
+        onPick(row.getAttribute('data-option'), draft);
+        closeSheet();
+        openSubSheet(sub, draft);
+      });
+    });
+  }
+  document.getElementById('dedupeRow').addEventListener('click', function () {
+    optionSheet('去重方式', DEDUPE_LABELS, dedupeChoice, function (key, draft) {
+      draft.dedupe = key;
+    });
+  });
+  document.getElementById('sortRow').addEventListener('click', function () {
+    optionSheet('节点排序', SORT_LABELS, sortChoice, function (key, draft) {
+      draft.sort = key;
     });
   });
 }

@@ -14,9 +14,14 @@ function makeDb() {
   };
   const nextIds = { sources: 1, subscriptions: 1, short_links: 1 };
   const defaults = {
-    sources: { enabled: 1, prefix: '', user_agent: '', last_fetch_at: null, last_status: null, last_count: 0, parsed_nodes: '[]', content_hash: '' },
-    subscriptions: { remark: '', enabled: 1, sort: 0 },
+    sources: { enabled: 1, prefix: '', user_agent: '', last_fetch_at: null, last_status: null, last_count: 0, parsed_nodes: '[]', content_hash: '', rules: '', exclude_regex: '', include_regex: '', rename_rules: '' },
+    subscriptions: { remark: '', enabled: 1, sort: 0, dedupe: 'connection', sort_nodes: 'original' },
     short_links: { clicks: 0 },
+  };
+  // Simulate a pre-v1.2 database: new columns missing until ALTER runs.
+  const columns = {
+    sources: ['id', 'name', 'kind', 'content', 'prefix', 'user_agent', 'enabled', 'sort', 'created_at', 'last_fetch_at', 'last_status', 'last_count', 'parsed_nodes', 'content_hash'],
+    subscriptions: ['id', 'name', 'remark', 'token', 'enabled', 'sort', 'created_at'],
   };
 
   function insertRow(table, norm, args, orIgnore) {
@@ -74,6 +79,8 @@ function makeDb() {
         throw new Error('mock first() unhandled: ' + norm);
       },
       async all() {
+        const pragma = norm.match(/^PRAGMA table_info\((\w+)\)/);
+        if (pragma) return { results: (columns[pragma[1]] || []).map((name) => ({ name })) };
         if (norm.startsWith('SELECT * FROM sources')) {
           return { results: [...tables.sources].sort((a, b) => (a.sort - b.sort) || (a.id - b.id)) };
         }
@@ -93,6 +100,11 @@ function makeDb() {
       },
       async run() {
         if (norm.startsWith('CREATE TABLE')) return { meta: {} };
+        const alter = norm.match(/^ALTER TABLE (\w+) ADD COLUMN (\w+)/);
+        if (alter) {
+          if (!columns[alter[1]].includes(alter[2])) columns[alter[1]].push(alter[2]);
+          return { meta: {} };
+        }
         if (norm.startsWith('INSERT INTO config')) { tables.config.set(args[0], args[1]); return { meta: {} }; }
         let m = norm.match(/^INSERT (OR IGNORE )?INTO (sources|subscriptions|subscription_sources|short_links)/);
         if (m) return insertRow(m[2], norm, args, !!m[1]);
@@ -125,7 +137,7 @@ function makeDb() {
     };
     return stmt;
   }
-  return { prepare, _tables: tables };
+  return { prepare, _tables: tables, _columns: columns };
 }
 
 // --- Fetch mock for subscription URLs ---
@@ -452,6 +464,104 @@ test('change password invalidates session, login works', async () => {
   assert.notEqual(cookie, saved);
   const state = await call('/api/state');
   assert.equal(state.status, 200);
+});
+
+test('source cleanup rules: plain language + preview + validation', async () => {
+  const state = await (await call('/api/state')).json();
+  const textSource = state.sources.find((s) => s.kind === 'text');
+  // preview against existing nodes （自建Trojan / 自建SS)
+  let res = await call('/api/preview-rules', {
+    method: 'POST',
+    json: { sourceId: textSource.id, rules: '去掉开头的自建' },
+  });
+  assert.equal(res.status, 200);
+  let data = await res.json();
+  assert.equal(data.total, 2);
+  assert.equal(data.kept, 2);
+  assert.equal(data.examples[0].after, 'Trojan');
+
+  res = await call('/api/preview-rules', {
+    method: 'POST',
+    json: { sourceId: textSource.id, rules: '随便写一句听不懂的话' },
+  });
+  data = await res.json();
+  assert.equal(data.errors.length, 1);
+
+  // save rules on the source; output names change, prefix still applied after
+  res = await call(`/api/sources/${textSource.id}`, {
+    method: 'PUT',
+    json: { rules: '去掉开头的自建，把Trojan换成特洛伊' },
+  });
+  assert.equal(res.status, 200);
+  const out = await call(`/${token}/sub.txt`, { noCookie: true });
+  const body = decodeURIComponent(await out.text());
+  assert.ok(body.includes('特洛伊'));
+  assert.ok(!body.includes('自建Trojan'));
+
+  // invalid instruction rejected on save
+  res = await call(`/api/sources/${textSource.id}`, {
+    method: 'PUT', json: { rules: '随便写一句听不懂的话' },
+  });
+  assert.equal(res.status, 400);
+
+  // advanced regex exclude + rename
+  res = await call(`/api/sources/${textSource.id}`, {
+    method: 'PUT',
+    json: { rules: '', excludeRegex: 'SS$', renameRules: 'Trojan => TR' },
+  });
+  assert.equal(res.status, 200);
+  const after = await (await call('/api/state')).json();
+  const updated = after.sources.find((s) => s.id === textSource.id);
+  assert.equal(updated.hasRules, true);
+  assert.equal(updated.displayCount, 1);
+  const out2 = await call(`/${token}/sub.txt`, { noCookie: true });
+  const body2 = decodeURIComponent(await out2.text());
+  assert.ok(body2.includes('TR'));
+  assert.ok(!body2.includes('自建SS'));
+
+  // clear rules again
+  res = await call(`/api/sources/${textSource.id}`, {
+    method: 'PUT',
+    json: { rules: '', excludeRegex: '', includeRegex: '', renameRules: '' },
+  });
+  assert.equal(res.status, 200);
+});
+
+test('dedupe modes + sort by name', async () => {
+  // add a duplicate-connection text source with a different name
+  let res = await call('/api/sources', {
+    method: 'POST',
+    json: {
+      name: '重复来源', kind: 'text',
+      content: 'trojan://trojpw@example.com:443?sni=example.com#另一个名字',
+    },
+  });
+  assert.equal(res.status, 201);
+  let state = await (await call('/api/state')).json();
+  // connection dedupe (default): duplicate trojan counted once
+  assert.equal(state.subscriptions[0].nodeCount, 2);
+  assert.equal(state.subscriptions[0].dedupe, 'connection');
+
+  res = await call(`/api/subscriptions/${firstSubId}`, {
+    method: 'PUT', json: { dedupe: 'none' },
+  });
+  assert.equal(res.status, 200);
+  state = await (await call('/api/state')).json();
+  assert.equal(state.subscriptions[0].nodeCount, 3);
+
+  res = await call(`/api/subscriptions/${firstSubId}`, {
+    method: 'PUT', json: { dedupe: 'name', sortNodes: 'name' },
+  });
+  assert.equal(res.status, 200);
+  const out = await call(`/${token}/sub.txt`, { noCookie: true });
+  const lines = (await out.text()).trim().split('\n').slice(1);
+  assert.equal(lines.length, 3); // names differ, all kept
+
+  // restore defaults
+  res = await call(`/api/subscriptions/${firstSubId}`, {
+    method: 'PUT', json: { dedupe: 'connection', sortNodes: 'original' },
+  });
+  assert.equal(res.status, 200);
 });
 
 test('admin page + manifest + icon', async () => {

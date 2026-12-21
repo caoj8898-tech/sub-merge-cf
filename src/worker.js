@@ -1,4 +1,4 @@
-// sub-merge-cf v1.1.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.2.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -11,9 +11,12 @@ import { produceSurge } from './produce/surge.js';
 import { produceQuantumultX } from './produce/quantumultx.js';
 import { produceLoon } from './produce/loon.js';
 import { adminHtml } from './ui.js';
+import {
+  parseInstructions, validateRegexOptions, applyCleanupRules, hasCleanupRules,
+} from './rules.js';
 import { qrSvg } from './qr.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -40,7 +43,11 @@ const SCHEMA = [
     last_status TEXT,
     last_count INTEGER DEFAULT 0,
     parsed_nodes TEXT DEFAULT '[]',
-    content_hash TEXT DEFAULT ''
+    content_hash TEXT DEFAULT '',
+    rules TEXT DEFAULT '',
+    exclude_regex TEXT DEFAULT '',
+    include_regex TEXT DEFAULT '',
+    rename_rules TEXT DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,7 +56,9 @@ const SCHEMA = [
     token TEXT UNIQUE,
     enabled INTEGER DEFAULT 1,
     sort INTEGER DEFAULT 0,
-    created_at INTEGER
+    created_at INTEGER,
+    dedupe TEXT DEFAULT 'connection',
+    sort_nodes TEXT DEFAULT 'original'
   )`,
   `CREATE TABLE IF NOT EXISTS subscription_sources (
     subscription_id INTEGER,
@@ -73,11 +82,32 @@ function ensureSchema(env) {
     schemaDb = env.DB;
     schemaPromise = (async () => {
       for (const sql of SCHEMA) await env.DB.prepare(sql).run();
+      await addMissingColumns(env, 'sources', {
+        rules: "TEXT DEFAULT ''",
+        exclude_regex: "TEXT DEFAULT ''",
+        include_regex: "TEXT DEFAULT ''",
+        rename_rules: "TEXT DEFAULT ''",
+      });
+      await addMissingColumns(env, 'subscriptions', {
+        dedupe: "TEXT DEFAULT 'connection'",
+        sort_nodes: "TEXT DEFAULT 'original'",
+      });
       await migrateSubscriptions(env);
     })();
     schemaPromise.catch(() => { schemaPromise = null; });
   }
   return schemaPromise;
+}
+
+// Add columns introduced by later versions to existing tables.
+async function addMissingColumns(env, table, columns) {
+  const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
+  const existing = new Set((results || []).map((r) => r.name));
+  for (const [name, type] of Object.entries(columns)) {
+    if (!existing.has(name)) {
+      await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`).run();
+    }
+  }
 }
 
 /* ---------------- small helpers (no Node Buffer) ---------------- */
@@ -247,6 +277,8 @@ function subscriptionToApi(sub, origin, sourceIds, nodeCount) {
     remarkText: remarkOf(sub),
     enabled: !!sub.enabled,
     sort: sub.sort || 0,
+    dedupe: sub.dedupe || 'connection',
+    sortNodes: sub.sort_nodes || 'original',
     sourceIds,
     nodeCount,
     links: linksFor(origin, sub.token),
@@ -371,7 +403,36 @@ function sourceToApi(row) {
     lastFetchAt: row.last_fetch_at || null,
     lastStatus: row.last_status || null,
     lastCount: row.last_count || 0,
+    rules: row.rules || '',
+    excludeRegex: row.exclude_regex || '',
+    includeRegex: row.include_regex || '',
+    renameRules: row.rename_rules || '',
+    displayCount: processedNodes(row).length,
+    hasRules: hasCleanupRules(row.rules, {
+      excludeRegex: row.exclude_regex,
+      includeRegex: row.include_regex,
+      renameRules: row.rename_rules,
+    }),
   };
+}
+function regexOptsOf(row) {
+  return {
+    excludeRegex: row.exclude_regex || '',
+    includeRegex: row.include_regex || '',
+    renameRules: row.rename_rules || '',
+  };
+}
+// Stored nodes after this source's cleanup rules (before prefix).
+function processedNodes(row) {
+  return applyCleanupRules(storedNodes(row), row.rules || '', regexOptsOf(row));
+}
+function validateCleanupFields(fields) {
+  const { errors } = parseInstructions(fields.rules || '');
+  if (errors.length) {
+    throw new HttpError(400, '这句没听懂：' + errors[0] + '。可以这样写：去掉开头的[机场A]，去掉结尾的数字，只保留香港和日本');
+  }
+  const regexErrors = validateRegexOptions(fields).errors;
+  if (regexErrors.length) throw new HttpError(400, regexErrors[0]);
 }
 async function listSources(env) {
   const { results } = await env.DB.prepare('SELECT * FROM sources ORDER BY sort ASC, id ASC').all();
@@ -392,7 +453,7 @@ function isFailed(row) {
   return row.kind === 'url' && typeof row.last_status === 'string' && row.last_status.startsWith('error');
 }
 function prefixedNodes(row) {
-  const nodes = storedNodes(row);
+  const nodes = processedNodes(row);
   if (!row.prefix) return nodes;
   return nodes.map((n) => applyPrefix(n, row.prefix) || n);
 }
@@ -449,7 +510,18 @@ async function buildState(env, origin) {
         merged = merged.concat(prefixedNodes(row));
       }
     }
-    subscriptions.push(subscriptionToApi(sub, origin, sourceIds, dedupeNodes(merged).length));
+    let counted = merged;
+    if ((sub.dedupe || 'connection') === 'connection') counted = dedupeNodes(merged);
+    else if (sub.dedupe === 'name') {
+      const seen = new Set();
+      counted = merged.filter((n) => {
+        const key = String(n.name || '');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
+    subscriptions.push(subscriptionToApi(sub, origin, sourceIds, counted.length));
   }
   const shortLinks = (await listShortLinks(env)).map((r) => ({
     id: r.id,
@@ -474,7 +546,7 @@ async function buildState(env, origin) {
 // Merge for output: refetch stale (>5 min / never) enabled url sources in
 // parallel, exclude sources whose latest fetch failed, apply prefixes, dedupe.
 // Only sources selected by this subscription count.
-async function mergedNodes(env, sourceIds) {
+async function mergedNodes(env, sourceIds, dedupeMode, sortMode) {
   const selected = new Set(sourceIds || []);
   let rows = await listSources(env);
   const now = Date.now();
@@ -490,7 +562,24 @@ async function mergedNodes(env, sourceIds) {
       merged = merged.concat(prefixedNodes(row));
     }
   }
-  return dedupeNodes(merged);
+  let result;
+  if (dedupeMode === 'none') {
+    result = merged;
+  } else if (dedupeMode === 'name') {
+    const seen = new Set();
+    result = merged.filter((n) => {
+      const key = String(n.name || '');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  } else {
+    result = dedupeNodes(merged);
+  }
+  if (sortMode === 'name') {
+    result = [...result].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh'));
+  }
+  return result;
 }
 
 // Fetch a subscription URL for the converter (same caps as url sources).
@@ -611,10 +700,12 @@ async function handleApi(request, env, url) {
     if (!name) throw new HttpError(400, '请填写名称');
     const remark = typeof body.remark === 'string' ? body.remark.trim() : '';
     const sourceIds = cleanSourceIds(body.sourceIds);
+    const dedupe = ['connection', 'name', 'none'].includes(body.dedupe) ? body.dedupe : 'connection';
+    const sortNodes = body.sortNodes === 'name' ? 'name' : 'original';
     const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM subscriptions').first();
     const inserted = await env.DB.prepare(
-      'INSERT INTO subscriptions (name, remark, token, enabled, sort, created_at) VALUES (?, ?, ?, 1, ?, ?)',
-    ).bind(name, remark, randomToken(), (maxRow ? maxRow.m : 0) + 1, Date.now()).run();
+      'INSERT INTO subscriptions (name, remark, token, enabled, sort, created_at, dedupe, sort_nodes) VALUES (?, ?, ?, 1, ?, ?, ?, ?)',
+    ).bind(name, remark, randomToken(), (maxRow ? maxRow.m : 0) + 1, Date.now(), dedupe, sortNodes).run();
     let id = inserted.meta && inserted.meta.last_row_id;
     if (!id) {
       const last = await env.DB.prepare('SELECT id FROM subscriptions ORDER BY id DESC LIMIT 1').first();
@@ -651,15 +742,53 @@ async function handleApi(request, env, url) {
     }
     if (body.remark !== undefined) next.remark = typeof body.remark === 'string' ? body.remark.trim() : '';
     if (body.enabled !== undefined) next.enabled = body.enabled ? 1 : 0;
+    if (body.dedupe !== undefined && ['connection', 'name', 'none'].includes(body.dedupe)) next.dedupe = body.dedupe;
+    if (body.sortNodes !== undefined) next.sort_nodes = body.sortNodes === 'name' ? 'name' : 'original';
     await env.DB.prepare(
-      'UPDATE subscriptions SET name = ?, remark = ?, enabled = ? WHERE id = ?',
-    ).bind(next.name, next.remark || '', next.enabled, id).run();
+      'UPDATE subscriptions SET name = ?, remark = ?, enabled = ?, dedupe = ?, sort_nodes = ? WHERE id = ?',
+    ).bind(next.name, next.remark || '', next.enabled, next.dedupe || 'connection', next.sort_nodes || 'original', id).run();
     if (body.sourceIds !== undefined) {
       await setSubscriptionSources(env, id, cleanSourceIds(body.sourceIds));
     }
     const updated = await getSubscription(env, id);
     const sourceIds = await subscriptionSourceIds(env, id);
     return json({ subscription: subscriptionToApi(updated, origin, sourceIds, 0) });
+  }
+
+  if (path === '/api/preview-rules') {
+    if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
+    const body = await readJson(request);
+    const fields = {
+      rules: typeof body.rules === 'string' ? body.rules : '',
+      excludeRegex: typeof body.excludeRegex === 'string' ? body.excludeRegex : '',
+      includeRegex: typeof body.includeRegex === 'string' ? body.includeRegex : '',
+      renameRules: typeof body.renameRules === 'string' ? body.renameRules : '',
+    };
+    const { errors } = parseInstructions(fields.rules);
+    const regexErrors = validateRegexOptions(fields).errors;
+    const allErrors = [...errors.map((e) => '这句没听懂：' + e), ...regexErrors];
+    let names = [];
+    const sourceId = Number(body.sourceId);
+    if (Number.isInteger(sourceId) && sourceId > 0) {
+      const row = await getSource(env, sourceId);
+      if (row) names = storedNodes(row).map((n) => String(n.name || ''));
+    }
+    const processed = applyCleanupRules(
+      names.map((name) => ({ name })), fields.rules, fields,
+    ).map((n) => n.name);
+    // Build before/after examples by re-applying per node.
+    const examples = [];
+    for (const name of names) {
+      const result = applyCleanupRules([{ name }], fields.rules, fields);
+      examples.push({ before: name, after: result.length ? result[0].name : null });
+      if (examples.length >= 6) break;
+    }
+    return json({
+      errors: allErrors,
+      total: names.length,
+      kept: processed.length,
+      examples,
+    });
   }
 
   if (path === '/api/convert') {
@@ -733,6 +862,13 @@ async function handleApi(request, env, url) {
     const content = typeof body.content === 'string' ? body.content.trim() : '';
     const prefix = typeof body.prefix === 'string' ? body.prefix.trim() : '';
     const userAgent = typeof body.userAgent === 'string' ? body.userAgent.trim() : '';
+    const cleanup = {
+      rules: typeof body.rules === 'string' ? body.rules.trim() : '',
+      excludeRegex: typeof body.excludeRegex === 'string' ? body.excludeRegex.trim() : '',
+      includeRegex: typeof body.includeRegex === 'string' ? body.includeRegex.trim() : '',
+      renameRules: typeof body.renameRules === 'string' ? body.renameRules.trim() : '',
+    };
+    validateCleanupFields(cleanup);
     if (!name) throw new HttpError(400, '请填写名称');
     if (kind !== 'url' && kind !== 'text') throw new HttpError(400, '来源类型不正确');
     if (!content) throw new HttpError(400, kind === 'url' ? '请填写订阅链接' : '请粘贴节点内容');
@@ -745,12 +881,14 @@ async function handleApi(request, env, url) {
     const now = Date.now();
     const inserted = await env.DB.prepare(
       `INSERT INTO sources (name, kind, content, prefix, user_agent, enabled, sort, created_at,
-        last_fetch_at, last_status, last_count, parsed_nodes, content_hash)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, '')`,
+        last_fetch_at, last_status, last_count, parsed_nodes, content_hash,
+        rules, exclude_regex, include_regex, rename_rules)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
     ).bind(
       name, kind, content, prefix, userAgent, (maxRow ? maxRow.m : 0) + 1, now,
       kind === 'text' ? now : null, kind === 'text' ? 'ok' : null,
       parsed.length, JSON.stringify(parsed),
+      cleanup.rules, cleanup.excludeRegex, cleanup.includeRegex, cleanup.renameRules,
     ).run();
     let id = inserted.meta && inserted.meta.last_row_id;
     if (!id) {
@@ -792,6 +930,16 @@ async function handleApi(request, env, url) {
     }
     if (body.prefix !== undefined) next.prefix = typeof body.prefix === 'string' ? body.prefix.trim() : '';
     if (body.userAgent !== undefined) next.user_agent = typeof body.userAgent === 'string' ? body.userAgent.trim() : '';
+    if (body.rules !== undefined) next.rules = typeof body.rules === 'string' ? body.rules.trim() : '';
+    if (body.excludeRegex !== undefined) next.exclude_regex = typeof body.excludeRegex === 'string' ? body.excludeRegex.trim() : '';
+    if (body.includeRegex !== undefined) next.include_regex = typeof body.includeRegex === 'string' ? body.includeRegex.trim() : '';
+    if (body.renameRules !== undefined) next.rename_rules = typeof body.renameRules === 'string' ? body.renameRules.trim() : '';
+    validateCleanupFields({
+      rules: next.rules || '',
+      excludeRegex: next.exclude_regex || '',
+      includeRegex: next.include_regex || '',
+      renameRules: next.rename_rules || '',
+    });
     if (body.enabled !== undefined) next.enabled = body.enabled ? 1 : 0;
     if (body.sort !== undefined && Number.isFinite(Number(body.sort))) next.sort = Number(body.sort);
     const contentChanged = body.content !== undefined
@@ -809,8 +957,11 @@ async function handleApi(request, env, url) {
     if (contentChanged && row.kind === 'text') parsed = parseTextContent(next.content);
 
     await env.DB.prepare(
-      'UPDATE sources SET name = ?, content = ?, prefix = ?, user_agent = ?, enabled = ?, sort = ? WHERE id = ?',
-    ).bind(next.name, next.content, next.prefix || '', next.user_agent || '', next.enabled, next.sort || 0, id).run();
+      'UPDATE sources SET name = ?, content = ?, prefix = ?, user_agent = ?, enabled = ?, sort = ?, rules = ?, exclude_regex = ?, include_regex = ?, rename_rules = ? WHERE id = ?',
+    ).bind(
+      next.name, next.content, next.prefix || '', next.user_agent || '', next.enabled, next.sort || 0,
+      next.rules || '', next.exclude_regex || '', next.include_regex || '', next.rename_rules || '', id,
+    ).run();
 
     if (parsed) {
       await env.DB.prepare(
@@ -893,7 +1044,7 @@ async function handleOutput(request, env, url) {
   }
   const spec = FORMATS[format];
   const remark = remarkOf(sub);
-  const nodes = await mergedNodes(env, await subscriptionSourceIds(env, sub.id));
+  const nodes = await mergedNodes(env, await subscriptionSourceIds(env, sub.id), sub.dedupe, sub.sort_nodes);
   const body = spec.produce(nodes, remark);
   return new Response(request.method === 'HEAD' ? null : body, {
     headers: {

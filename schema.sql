@@ -20,7 +20,11 @@ CREATE TABLE IF NOT EXISTS sources (
   last_status TEXT,
   last_count INTEGER DEFAULT 0,
   parsed_nodes TEXT DEFAULT '[]',
-  content_hash TEXT DEFAULT ''
+  content_hash TEXT DEFAULT '',
+  rules TEXT DEFAULT '',
+  exclude_regex TEXT DEFAULT '',
+  include_regex TEXT DEFAULT '',
+  rename_rules TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -30,7 +34,9 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   token TEXT UNIQUE,
   enabled INTEGER DEFAULT 1,
   sort INTEGER DEFAULT 0,
-  created_at INTEGER
+  created_at INTEGER,
+  dedupe TEXT DEFAULT 'connection',
+  sort_nodes TEXT DEFAULT 'original'
 );
 
 CREATE TABLE IF NOT EXISTS subscription_sources (
