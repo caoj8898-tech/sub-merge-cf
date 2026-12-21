@@ -40,3 +40,19 @@ test('advanced regex: exclude/include/rename + validation', () => {
   assert.equal(validateRegexOptions({ renameRules: 'no arrow here' }).errors.length, 1);
   assert.equal(validateRegexOptions({ excludeRegex: '过期' }).errors.length, 0);
 });
+
+import { isSubscriptionUrl, splitMixedContent } from '../src/parse/detect.js';
+
+test('mixed paste classification', () => {
+  assert.equal(isSubscriptionUrl('https://example.com/sub?token=abc'), true);
+  assert.equal(isSubscriptionUrl('https://example.com/api/v1/client/subscribe'), true);
+  assert.equal(isSubscriptionUrl('http://user:pass@example.com:8080'), false);
+  assert.equal(isSubscriptionUrl('http://example.com:8080'), false);
+  assert.equal(isSubscriptionUrl('trojan://pw@example.com:443#name'), false);
+  const { subscriptionUrls, restText } = splitMixedContent(
+    'trojan://pw@example.com:443#a\nhttps://example.com/sub?token=abc\nss://abc@example.com:8388#b',
+  );
+  assert.deepEqual(subscriptionUrls, ['https://example.com/sub?token=abc']);
+  assert.ok(restText.includes('trojan://'));
+  assert.ok(restText.includes('ss://'));
+});

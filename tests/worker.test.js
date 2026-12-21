@@ -564,6 +564,52 @@ test('dedupe modes + sort by name', async () => {
   assert.equal(res.status, 200);
 });
 
+test('mixed paste: node links + subscription link together', async () => {
+  const res = await call('/api/sources', {
+    method: 'POST',
+    json: {
+      name: '混合来源', kind: 'text',
+      content: 'trojan://mixedpw@mixed.example.com:443?sni=mixed.example.com#混粘节点\nhttps://example.com/sub?token=abc',
+    },
+  });
+  assert.equal(res.status, 201);
+  const created = (await res.json()).source;
+  assert.equal(created.hasSubscriptionLinks, true);
+  // 1 pasted node + 2 nodes from the fetched subscription
+  assert.equal(created.lastCount, 3);
+  assert.equal(created.lastStatus, 'ok');
+
+  const out = await call(`/${token}/sub.txt`, { noCookie: true });
+  const body = decodeURIComponent(await out.text());
+  assert.ok(body.includes('混粘节点'));
+
+  // partial failure: bad subscription link + pasted node keeps pasted node
+  const res2 = await call(`/api/sources/${created.id}`, {
+    method: 'PUT',
+    json: {
+      content: 'trojan://mixedpw@mixed.example.com:443?sni=mixed.example.com#混粘节点\nhttps://bad.example.com/sub?token=x',
+    },
+  });
+  assert.equal(res2.status, 200);
+  const updated = (await res2.json()).source;
+  assert.equal(updated.lastCount, 1);
+  assert.ok(updated.lastStatus.startsWith('partial'));
+
+  // converter also accepts mixed paste
+  const conv = await call('/api/convert', {
+    method: 'POST',
+    json: {
+      content: 'trojan://mixedpw@mixed.example.com:443?sni=mixed.example.com#混粘节点\nhttps://example.com/sub?token=abc',
+      target: 'plain',
+    },
+  });
+  assert.equal(conv.status, 200);
+  assert.equal((await conv.json()).count, 3);
+
+  // cleanup
+  await call(`/api/sources/${created.id}`, { method: 'DELETE' });
+});
+
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);

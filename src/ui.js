@@ -232,7 +232,7 @@ export function adminHtml() {
       <div class="card-head"><h2>格式转换（附加功能）</h2></div>
       <div class="field">
         <label for="convertInput">粘贴订阅链接 / 节点 / 整份配置</label>
-        <textarea id="convertInput" placeholder="粘贴机场订阅链接，或节点链接、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 配置"></textarea>
+        <textarea id="convertInput" placeholder="粘贴订阅链接或节点内容，节点链接和订阅链接也可混粘"></textarea>
       </div>
       <div class="field">
         <label>转换成</label>
@@ -269,7 +269,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.2.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.3.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -455,6 +455,12 @@ function sourceRow(s) {
     meta += '<br>' + esc(truncate(s.content, 72));
   } else {
     meta += countText;
+    if (s.hasSubscriptionLinks) meta += ' · 含订阅链接，自动刷新';
+    if (s.lastStatus && s.lastStatus.indexOf('partial') === 0) {
+      meta += '<br><span class="err">部分订阅链接拉取失败，已保留其余节点</span>';
+    } else if (s.lastStatus && s.lastStatus.indexOf('error') === 0) {
+      meta += '<br><span class="err">订阅链接拉取失败（该来源暂不计入合并）</span>';
+    }
     var firstLine = String(s.content || '').split('\\n')[0];
     meta += '<br>' + esc(truncate(firstLine, 72));
   }
@@ -603,9 +609,10 @@ function openSourceSheet(kind, source) {
     body += field('fContent', '订阅链接', source && source.content, 'https://example.com/sub?token=…', 'url')
       + field('fUa', 'User-Agent（可选，高级）', source && source.userAgent, '留空用默认，一般不用填');
   } else {
-    body += '<div class="field"><label for="fContent">粘贴节点地址 / 订阅内容 / 整份配置（支持一次多个）</label>'
-      + '<textarea id="fContent" placeholder="支持粘贴：单个或多个节点链接（一行一个）、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 整份配置">'
-      + esc(source ? source.content : '') + '</textarea></div>';
+    body += '<div class="field"><label for="fContent">粘贴节点 / 订阅链接 / 整份配置（可混粘）</label>'
+      + '<textarea id="fContent" placeholder="节点链接和订阅链接可以混在一起粘，一行一个；也支持 base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 整份配置。订阅链接会自动拉取并定时刷新。">'
+      + esc(source ? source.content : '') + '</textarea></div>'
+      + field('fUa', 'User-Agent（可选，高级）', source && source.userAgent, '混粘了订阅链接时拉取用，留空用默认');
   }
   body += '<div class="field"><label for="fRules">节点清理（用大白话写想去掉什么，可选）</label>'
     + '<textarea id="fRules" style="min-height:80px" placeholder="例如：去掉开头的[机场A]，去掉结尾的数字，去掉所有emoji，排除剩余流量和官网">'
@@ -642,7 +649,7 @@ function openSourceSheet(kind, source) {
       includeRegex: val('fIncludeRegex'),
       renameRules: document.getElementById('fRenameRules').value.trim()
     };
-    if (isUrl) payload.userAgent = val('fUa');
+    payload.userAgent = val('fUa');
     if (!payload.name) throw new Error('请填写名称');
     if (!payload.content) throw new Error(isUrl ? '请填写订阅链接' : '请粘贴节点内容');
     if (source) return api('/api/sources/' + source.id, { method: 'PUT', body: payload });

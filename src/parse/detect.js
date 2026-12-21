@@ -110,3 +110,31 @@ export function parseAny(text) {
     return { nodes: [], format, errors: [String(e?.message || e)] };
   }
 }
+
+/**
+ * A line that is a subscription link rather than a proxy node link:
+ * http/https URL with a path or query and no userinfo. A bare
+ * http://host:port (optionally user:pass@) is an HTTP proxy node.
+ */
+export function isSubscriptionUrl(line) {
+  const t = String(line || '').trim();
+  if (!/^https?:\/\/\S+$/.test(t)) return false;
+  let url;
+  try { url = new URL(t); } catch { return false; }
+  if (url.username || url.password) return false;
+  return (url.pathname && url.pathname !== '/') || !!url.search;
+}
+
+/**
+ * Split mixed pasted content into subscription links and the rest
+ * (node links / base64 / config text), so both can be pasted together.
+ */
+export function splitMixedContent(text) {
+  const subscriptionUrls = [];
+  const rest = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (isSubscriptionUrl(line)) subscriptionUrls.push(line.trim());
+    else rest.push(line);
+  }
+  return { subscriptionUrls, restText: rest.join('\n') };
+}

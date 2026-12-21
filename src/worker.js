@@ -1,8 +1,8 @@
-// sub-merge-cf v1.2.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.3.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
-import { parseAny } from './parse/detect.js';
+import { parseAny, splitMixedContent } from './parse/detect.js';
 import { dedupeNodes, applyPrefix } from './model.js';
 import { produceBase64, producePlain } from './produce/links.js';
 import { produceClash } from './produce/clash.js';
@@ -16,7 +16,7 @@ import {
 } from './rules.js';
 import { qrSvg } from './qr.js';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -408,6 +408,7 @@ function sourceToApi(row) {
     includeRegex: row.include_regex || '',
     renameRules: row.rename_rules || '',
     displayCount: processedNodes(row).length,
+    hasSubscriptionLinks: hasSubscriptionLinks(row),
     hasRules: hasCleanupRules(row.rules, {
       excludeRegex: row.exclude_regex,
       includeRegex: row.include_regex,
@@ -450,7 +451,10 @@ function storedNodes(row) {
   }
 }
 function isFailed(row) {
-  return row.kind === 'url' && typeof row.last_status === 'string' && row.last_status.startsWith('error');
+  return typeof row.last_status === 'string' && row.last_status.startsWith('error');
+}
+function hasSubscriptionLinks(row) {
+  return row.kind === 'text' && splitMixedContent(row.content || '').subscriptionUrls.length > 0;
 }
 function prefixedNodes(row) {
   const nodes = processedNodes(row);
@@ -495,6 +499,30 @@ async function fetchSource(env, row) {
     ).bind(now, `error: ${String(msg).slice(0, 200)}`, row.id).run();
     return false;
   }
+}
+
+// Re-resolve a mixed text source (pasted nodes + subscription links).
+async function refreshMixedSource(env, row) {
+  const now = Date.now();
+  try {
+    const { nodes, status } = await resolveTextContent(row.content, row.user_agent);
+    await env.DB.prepare(
+      'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ? WHERE id = ?',
+    ).bind(JSON.stringify(nodes), now, status, nodes.length, row.id).run();
+    return true;
+  } catch (e) {
+    const msg = (e && e.message) || '拉取失败';
+    await env.DB.prepare(
+      'UPDATE sources SET last_fetch_at = ?, last_status = ? WHERE id = ?',
+    ).bind(now, `error: ${String(msg).slice(0, 200)}`, row.id).run();
+    return false;
+  }
+}
+function refreshSource(env, row) {
+  return row.kind === 'url' ? fetchSource(env, row) : refreshMixedSource(env, row);
+}
+function needsRefresh(row) {
+  return row.kind === 'url' || hasSubscriptionLinks(row);
 }
 
 async function buildState(env, origin) {
@@ -550,10 +578,10 @@ async function mergedNodes(env, sourceIds, dedupeMode, sortMode) {
   const selected = new Set(sourceIds || []);
   let rows = await listSources(env);
   const now = Date.now();
-  const stale = rows.filter((r) => selected.has(r.id) && r.enabled && r.kind === 'url'
+  const stale = rows.filter((r) => selected.has(r.id) && r.enabled && needsRefresh(r)
     && (!r.last_fetch_at || now - r.last_fetch_at > STALE_MS));
   if (stale.length) {
-    await Promise.allSettled(stale.map((r) => fetchSource(env, r)));
+    await Promise.allSettled(stale.map((r) => refreshSource(env, r)));
     rows = await listSources(env);
   }
   let merged = [];
@@ -583,13 +611,13 @@ async function mergedNodes(env, sourceIds, dedupeMode, sortMode) {
 }
 
 // Fetch a subscription URL for the converter (same caps as url sources).
-async function fetchSubscriptionText(url) {
+async function fetchSubscriptionText(url, userAgent) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   let res;
   try {
     res = await fetch(url, {
-      headers: { 'User-Agent': DEFAULT_UA, Accept: '*/*' },
+      headers: { 'User-Agent': userAgent || DEFAULT_UA, Accept: '*/*' },
       redirect: 'follow',
       signal: controller.signal,
     });
@@ -617,12 +645,41 @@ function validateUrlContent(content) {
     throw new HttpError(400, '订阅链接只支持 http / https');
   }
 }
-function parseTextContent(content) {
-  const { nodes } = parseAny(content);
-  if (!nodes || nodes.length === 0) {
-    throw new HttpError(400, '没有解析到节点，请检查粘贴的内容（支持节点链接、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 配置）');
+// Pasted content may mix node links/configs with subscription links.
+// Subscription links are fetched and their nodes merged with pasted ones.
+// Returns { nodes, status } where status is 'ok', 'partial: ...' when some
+// subscription links failed but pasted/other nodes remain, or throws when
+// nothing at all could be parsed.
+async function resolveTextContent(content, userAgent) {
+  const { subscriptionUrls, restText } = splitMixedContent(content);
+  let nodes = [];
+  if (restText.trim()) {
+    nodes = parseAny(restText).nodes || [];
   }
-  return nodes;
+  const failures = [];
+  if (subscriptionUrls.length) {
+    const results = await Promise.allSettled(
+      subscriptionUrls.map((u) => fetchSubscriptionText(u, userAgent)),
+    );
+    results.forEach((r, i) => {
+      if (r.status === 'fulfilled') {
+        const parsed = parseAny(r.value).nodes || [];
+        if (parsed.length) nodes = nodes.concat(parsed);
+        else failures.push(subscriptionUrls[i]);
+      } else {
+        failures.push(subscriptionUrls[i]);
+      }
+    });
+  }
+  if (!nodes.length) {
+    throw new HttpError(400, failures.length
+      ? '订阅链接拉取失败或里面没有节点，请检查链接'
+      : '没有解析到节点，请检查粘贴的内容（支持节点链接、订阅链接混粘、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 配置）');
+  }
+  return {
+    nodes,
+    status: failures.length ? `partial: ${failures.length} 个订阅链接拉取失败，已保留其余节点` : 'ok',
+  };
 }
 
 /* ---------------- API ---------------- */
@@ -798,15 +855,7 @@ async function handleApi(request, env, url) {
     const target = typeof body.target === 'string' ? body.target : '';
     if (!content) throw new HttpError(400, '请粘贴订阅链接或节点内容');
     if (!(target in FORMATS)) throw new HttpError(400, '请选择要转换成的格式');
-    let text = content;
-    if (/^https?:\/\/\S+$/.test(content)) {
-      validateUrlContent(content);
-      text = await fetchSubscriptionText(content);
-    }
-    const { nodes } = parseAny(text);
-    if (!nodes || nodes.length === 0) {
-      throw new HttpError(400, '没有解析到节点，请检查粘贴的内容（支持订阅链接、节点链接、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 配置）');
-    }
+    const { nodes } = await resolveTextContent(content);
     const deduped = dedupeNodes(nodes);
     return json({
       result: FORMATS[target].produce(deduped, PROFILE_TITLE),
@@ -874,8 +923,13 @@ async function handleApi(request, env, url) {
     if (!content) throw new HttpError(400, kind === 'url' ? '请填写订阅链接' : '请粘贴节点内容');
 
     let parsed = [];
+    let parsedStatus = 'ok';
     if (kind === 'url') validateUrlContent(content);
-    else parsed = parseTextContent(content);
+    else {
+      const resolved = await resolveTextContent(content, userAgent);
+      parsed = resolved.nodes;
+      parsedStatus = resolved.status;
+    }
 
     const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM sources').first();
     const now = Date.now();
@@ -886,7 +940,7 @@ async function handleApi(request, env, url) {
        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
     ).bind(
       name, kind, content, prefix, userAgent, (maxRow ? maxRow.m : 0) + 1, now,
-      kind === 'text' ? now : null, kind === 'text' ? 'ok' : null,
+      kind === 'text' ? now : null, kind === 'text' ? parsedStatus : null,
       parsed.length, JSON.stringify(parsed),
       cleanup.rules, cleanup.excludeRegex, cleanup.includeRegex, cleanup.renameRules,
     ).run();
@@ -953,8 +1007,13 @@ async function handleApi(request, env, url) {
     const uaChanged = next.user_agent !== (row.user_agent || '');
 
     let parsed = null;
+    let parsedStatus = 'ok';
     if (contentChanged && row.kind === 'url') validateUrlContent(next.content);
-    if (contentChanged && row.kind === 'text') parsed = parseTextContent(next.content);
+    if (row.kind === 'text' && (contentChanged || (uaChanged && hasSubscriptionLinks(next)))) {
+      const resolved = await resolveTextContent(next.content, next.user_agent);
+      parsed = resolved.nodes;
+      parsedStatus = resolved.status;
+    }
 
     await env.DB.prepare(
       'UPDATE sources SET name = ?, content = ?, prefix = ?, user_agent = ?, enabled = ?, sort = ?, rules = ?, exclude_regex = ?, include_regex = ?, rename_rules = ? WHERE id = ?',
@@ -966,7 +1025,7 @@ async function handleApi(request, env, url) {
     if (parsed) {
       await env.DB.prepare(
         'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ? WHERE id = ?',
-      ).bind(JSON.stringify(parsed), Date.now(), 'ok', parsed.length, id).run();
+      ).bind(JSON.stringify(parsed), Date.now(), parsedStatus, parsed.length, id).run();
     } else if (row.kind === 'url' && (contentChanged || uaChanged)) {
       await fetchSource(env, await getSource(env, id));
     }
@@ -976,7 +1035,7 @@ async function handleApi(request, env, url) {
   if (path === '/api/refresh') {
     if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
     const rows = await listSources(env);
-    await Promise.allSettled(rows.filter((r) => r.kind === 'url').map((r) => fetchSource(env, r)));
+    await Promise.allSettled(rows.filter(needsRefresh).map((r) => refreshSource(env, r)));
     return json(await buildState(env, origin));
   }
 
