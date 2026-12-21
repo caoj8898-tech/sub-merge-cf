@@ -205,30 +205,6 @@ export function adminHtml() {
     </div>
 
     <div class="card">
-      <div class="card-head"><h2>管理</h2></div>
-      <div class="action">
-        <div class="info">
-          <div class="title">立即刷新</div>
-          <div class="desc">重新拉取所有订阅来源，更新合并节点。平时自动缓存几分钟，不用手动刷。</div>
-        </div>
-        <button class="btn btn-plain" id="refreshBtn" type="button">刷新</button>
-      </div>
-      <div class="action">
-        <div class="info">
-          <div class="title">改登录密码</div>
-          <div class="desc">管理页登录密码，和合并链接令牌分开。</div>
-        </div>
-        <button class="btn btn-plain" id="passwordBtn" type="button">修改</button>
-      </div>
-      <div class="action">
-        <div class="info">
-          <div class="title">退出登录</div>
-          <div class="desc">退出后需要重新输入登录密码才能打开管理页。</div>
-        </div>
-        <button class="btn btn-plain" id="logoutBtn" type="button">退出</button>
-      </div>
-    </div>
-    <div class="card">
       <div class="card-head"><h2>格式转换（附加功能）</h2></div>
       <div class="field">
         <label for="convertInput">粘贴订阅链接 / 节点 / 整份配置</label>
@@ -267,9 +243,34 @@ export function adminHtml() {
       <button class="btn btn-primary save-btn" id="shortBtn" type="button">生成短链接</button>
       <div id="shortList" style="margin-top:8px"></div>
     </div>
+
+    <div class="card">
+      <div class="card-head"><h2>管理</h2></div>
+      <div class="action">
+        <div class="info">
+          <div class="title">立即刷新</div>
+          <div class="desc">重新拉取所有订阅来源，更新合并节点。平时自动缓存几分钟，不用手动刷。</div>
+        </div>
+        <button class="btn btn-plain" id="refreshBtn" type="button">刷新</button>
+      </div>
+      <div class="action">
+        <div class="info">
+          <div class="title">改登录密码</div>
+          <div class="desc">管理页登录密码，和合并链接令牌分开。</div>
+        </div>
+        <button class="btn btn-plain" id="passwordBtn" type="button">修改</button>
+      </div>
+      <div class="action">
+        <div class="info">
+          <div class="title">退出登录</div>
+          <div class="desc">退出后需要重新输入登录密码才能打开管理页。</div>
+        </div>
+        <button class="btn btn-plain" id="logoutBtn" type="button">退出</button>
+      </div>
+    </div>
   </div>
 
-  <footer><span id="footerVersion">v1.3.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.3.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
