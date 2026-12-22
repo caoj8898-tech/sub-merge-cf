@@ -1,4 +1,4 @@
-// sub-merge-cf v1.5.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.4.2 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.5.0';
+const VERSION = '1.4.2';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -475,7 +475,7 @@ async function fetchSource(env, row) {
   let lastError = null;
   for (const ua of uaList) {
     try {
-      const text = await fetchSubscriptionText(row.content, ua, env);
+      const text = await fetchSubscriptionText(row.content, ua);
       const { nodes } = parseAny(text);
       if (!nodes || nodes.length === 0) throw new Error('没有解析到节点');
       await env.DB.prepare(
@@ -497,7 +497,7 @@ async function fetchSource(env, row) {
 async function refreshMixedSource(env, row) {
   const now = Date.now();
   try {
-    const { nodes, status } = await resolveTextContent(row.content, row.user_agent, env);
+    const { nodes, status } = await resolveTextContent(row.content, row.user_agent);
     await env.DB.prepare(
       'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ? WHERE id = ?',
     ).bind(JSON.stringify(nodes), now, status, nodes.length, row.id).run();
@@ -550,11 +550,8 @@ async function buildState(env, origin) {
     clicks: r.clicks || 0,
     shortUrl: `${origin}/s/${r.code}`,
   }));
-  const relayUrl = await configGet(env, 'relay_url');
-  const relaySecret = await configGet(env, 'relay_secret');
   return {
     version: VERSION,
-    relay: { url: relayUrl || '', configured: !!(relayUrl && relaySecret) },
     totals: {
       subscriptions: subs.length,
       urlSources: rows.filter((r) => r.kind === 'url').length,
@@ -605,93 +602,28 @@ async function mergedNodes(env, sourceIds, dedupeMode, sortMode) {
   return result;
 }
 
-async function relayKey(secret) {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
-  return crypto.subtle.importKey('raw', hash, 'AES-GCM', false, ['encrypt', 'decrypt']);
-}
-async function relayEncrypt(secret, plaintext) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const cipher = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv }, await relayKey(secret), new TextEncoder().encode(plaintext),
-  );
-  return { iv: bytesToB64(iv), data: bytesToB64(new Uint8Array(cipher)) };
-}
-async function relayDecrypt(secret, ivB64, dataB64) {
-  const plain = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: b64ToBytes(ivB64) }, await relayKey(secret), b64ToBytes(dataB64),
-  );
-  return new TextDecoder().decode(plain);
-}
-
-// Fetch through the user's relay server when configured. Used automatically
-// when a direct fetch fails (e.g. airport behind Cloudflare on port 5555).
-async function fetchViaRelay(env, url, userAgent) {
-  if (!env) return null;
-  const relayUrl = await configGet(env, 'relay_url');
-  const relaySecret = await configGet(env, 'relay_secret');
-  if (!relayUrl || !relaySecret) return null;
-  const body = await relayEncrypt(relaySecret, JSON.stringify({
-    url, ua: userAgent || DEFAULT_UA,
-  }));
+// Fetch a subscription URL for the converter (same caps as url sources).
+async function fetchSubscriptionText(url, userAgent) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   let res;
   try {
-    res = await fetch(relayUrl.replace(/\/+$/, '') + '/fetch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+    res = await fetch(url, {
+      headers: { 'User-Agent': userAgent || DEFAULT_UA, Accept: '*/*' },
+      redirect: 'follow',
       signal: controller.signal,
     });
+  } catch (e) {
+    throw new HttpError(400, e && e.name === 'AbortError' ? '拉取订阅链接超时（10 秒）' : '拉取订阅链接失败');
   } finally {
     clearTimeout(timer);
   }
-  if (!res.ok) throw new Error(`中转连接失败（HTTP ${res.status}）`);
-  const payload = await res.json();
-  const result = JSON.parse(await relayDecrypt(relaySecret, payload.iv, payload.data));
-  if (result.error) throw new Error(result.error);
-  if (result.status < 200 || result.status >= 300) {
-    throw new Error(`拉取订阅链接失败（HTTP ${result.status}）`);
-  }
-  if (typeof result.body !== 'string' || result.body.length > MAX_FETCH_BYTES) {
-    throw new Error('订阅内容过大（超过 4MB）');
-  }
-  return result.body;
-}
-
-// Fetch a subscription URL (same caps everywhere). Direct first; on any
-// failure, automatically retry through the relay when one is configured.
-async function fetchSubscriptionText(url, userAgent, env) {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    let res;
-    try {
-      res = await fetch(url, {
-        headers: { 'User-Agent': userAgent || DEFAULT_UA, Accept: '*/*' },
-        redirect: 'follow',
-        signal: controller.signal,
-      });
-    } catch (e) {
-      throw new HttpError(400, e && e.name === 'AbortError' ? '拉取订阅链接超时（10 秒）' : '拉取订阅链接失败');
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!res.ok) throw new HttpError(400, `拉取订阅链接失败（HTTP ${res.status}）`);
-    const declared = Number(res.headers.get('Content-Length') || 0);
-    if (declared > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
-    const buf = await res.arrayBuffer();
-    if (buf.byteLength > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
-    return new TextDecoder().decode(buf);
-  } catch (directError) {
-    try {
-      const viaRelay = await fetchViaRelay(env, url, userAgent);
-      if (viaRelay !== null) return viaRelay;
-    } catch (relayError) {
-      throw new HttpError(400, `${directError.message}；${relayError.message}`);
-    }
-    throw directError;
-  }
+  if (!res.ok) throw new HttpError(400, `拉取订阅链接失败（HTTP ${res.status}）`);
+  const declared = Number(res.headers.get('Content-Length') || 0);
+  if (declared > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
+  return new TextDecoder().decode(buf);
 }
 
 function validateUrlContent(content) {
@@ -710,7 +642,7 @@ function validateUrlContent(content) {
 // Returns { nodes, status } where status is 'ok', 'partial: ...' when some
 // subscription links failed but pasted/other nodes remain, or throws when
 // nothing at all could be parsed.
-async function resolveTextContent(content, userAgent, env) {
+async function resolveTextContent(content, userAgent) {
   const { subscriptionUrls, restText } = splitMixedContent(content);
   let nodes = [];
   if (restText.trim()) {
@@ -727,7 +659,7 @@ async function resolveTextContent(content, userAgent, env) {
       let lastReason = '拉取失败';
       for (const ua of uaList) {
         try {
-          const text = await fetchSubscriptionText(u, ua, env);
+          const text = await fetchSubscriptionText(u, ua);
           const parsed = parseAny(text).nodes || [];
           if (parsed.length) return parsed;
           lastReason = '链接里没有解析到节点';
@@ -807,25 +739,6 @@ async function handleApi(request, env, url) {
   if (path === '/api/state') {
     if (method !== 'GET') return json({ error: 'method not allowed' }, 405);
     return json(await buildState(env, origin));
-  }
-
-  if (path === '/api/relay-settings') {
-    if (method === 'GET') {
-      const relayUrl = await configGet(env, 'relay_url');
-      const relaySecret = await configGet(env, 'relay_secret');
-      return json({ url: relayUrl || '', configured: !!(relayUrl && relaySecret) });
-    }
-    if (method === 'POST') {
-      const body = await readJson(request);
-      const relayUrl = typeof body.url === 'string' ? body.url.trim() : '';
-      const relaySecret = typeof body.secret === 'string' ? body.secret.trim() : '';
-      if (relayUrl) validateUrlContent(relayUrl);
-      await configSet(env, 'relay_url', relayUrl);
-      if (relaySecret) await configSet(env, 'relay_secret', relaySecret);
-      if (!relayUrl) await configSet(env, 'relay_secret', '');
-      return json({ ok: true });
-    }
-    return json({ error: 'method not allowed' }, 405);
   }
 
   if (path === '/api/qr') {
@@ -946,7 +859,7 @@ async function handleApi(request, env, url) {
     const target = typeof body.target === 'string' ? body.target : '';
     if (!content) throw new HttpError(400, '请粘贴订阅链接或节点内容');
     if (!(target in FORMATS)) throw new HttpError(400, '请选择要转换成的格式');
-    const { nodes } = await resolveTextContent(content, '', env);
+    const { nodes } = await resolveTextContent(content);
     const deduped = dedupeNodes(nodes);
     return json({
       result: FORMATS[target].produce(deduped, PROFILE_TITLE),
@@ -1017,7 +930,7 @@ async function handleApi(request, env, url) {
     let parsedStatus = 'ok';
     if (kind === 'url') validateUrlContent(content);
     else {
-      const resolved = await resolveTextContent(content, userAgent, env);
+      const resolved = await resolveTextContent(content, userAgent);
       parsed = resolved.nodes;
       parsedStatus = resolved.status;
     }
@@ -1101,7 +1014,7 @@ async function handleApi(request, env, url) {
     let parsedStatus = 'ok';
     if (contentChanged && row.kind === 'url') validateUrlContent(next.content);
     if (row.kind === 'text' && (contentChanged || (uaChanged && hasSubscriptionLinks(next)))) {
-      const resolved = await resolveTextContent(next.content, next.user_agent, env);
+      const resolved = await resolveTextContent(next.content, next.user_agent);
       parsed = resolved.nodes;
       parsedStatus = resolved.status;
     }

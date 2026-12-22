@@ -641,67 +641,6 @@ test('mixed paste UA fallback when airport rejects default UA', async () => {
   }
 });
 
-
-test('relay fallback when direct fetch fails (HTTP 520 airport)', async () => {
-  const crypto = await import('node:crypto');
-  const secret = 'relay-test-secret';
-  const key = crypto.createHash('sha256').update(secret).digest();
-  const encrypt = (plaintext) => {
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-    const data = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final(), cipher.getAuthTag()]);
-    return { iv: iv.toString('base64'), data: data.toString('base64') };
-  };
-  const decrypt = (ivB64, dataB64) => {
-    const data = Buffer.from(dataB64, 'base64');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
-    decipher.setAuthTag(data.subarray(data.length - 16));
-    return Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString('utf8');
-  };
-  // configure relay
-  let res = await call('/api/relay-settings', {
-    method: 'POST', json: { url: 'http://relay.example.com:18081', secret },
-  });
-  assert.equal(res.status, 200);
-  res = await call('/api/relay-settings');
-  const settings = await res.json();
-  assert.equal(settings.configured, true);
-  assert.equal(settings.secret, undefined);
-
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, opts) => {
-    const u = String(url);
-    if (u.startsWith('https://airport.example.com:5555/')) {
-      return new Response('error 520', { status: 520 });
-    }
-    if (u === 'http://relay.example.com:18081/fetch') {
-      const payload = JSON.parse(decrypt(...Object.values(JSON.parse(opts.body))));
-      assert.ok(payload.url.startsWith('https://airport.example.com:5555/'));
-      return new Response(JSON.stringify(encrypt(JSON.stringify({ status: 200, body: SUB_BODY }))), {
-        status: 200, headers: { 'content-type': 'application/json' },
-      });
-    }
-    return originalFetch(url, opts);
-  };
-  try {
-    res = await call('/api/sources', {
-      method: 'POST',
-      json: {
-        name: '中转来源', kind: 'text',
-        content: 'trojan://relaypw@relay-node.example.com:443?sni=relay-node.example.com#单节点\nhttps://airport.example.com:5555/kuai/ss/token123',
-      },
-    });
-    assert.equal(res.status, 201);
-    const created = (await res.json()).source;
-    assert.equal(created.lastStatus, 'ok');
-    assert.equal(created.lastCount, 3);
-    await call(`/api/sources/${created.id}`, { method: 'DELETE' });
-  } finally {
-    globalThis.fetch = originalFetch;
-    await call('/api/relay-settings', { method: 'POST', json: { url: '', secret: '' } });
-  }
-});
-
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);

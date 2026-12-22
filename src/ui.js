@@ -256,13 +256,6 @@ export function adminHtml() {
       </div>
       <div class="action">
         <div class="info">
-          <div class="title">中转设置</div>
-          <div class="desc" id="relayDesc">机场订阅拉不到时自动走服务器中转。未设置。</div>
-        </div>
-        <button class="btn btn-plain" id="relayBtn" type="button">设置</button>
-      </div>
-      <div class="action">
-        <div class="info">
           <div class="title">改登录密码</div>
           <div class="desc">管理页登录密码，和合并链接令牌分开。</div>
         </div>
@@ -278,7 +271,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.5.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.4.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -541,12 +534,6 @@ function render() {
   document.getElementById('authView').classList.add('hidden');
   document.getElementById('mainView').classList.remove('hidden');
   document.getElementById('footerVersion').textContent = 'v' + (state.version || '1.0');
-  var relayDesc = document.getElementById('relayDesc');
-  if (relayDesc) {
-    relayDesc.textContent = state.relay && state.relay.configured
-      ? '已设置 ' + state.relay.url + '，拉不到的订阅自动走中转。'
-      : '机场订阅拉不到时自动走服务器中转。未设置。';
-  }
   document.getElementById('statSubs').textContent = state.totals.subscriptions;
   document.getElementById('statUrl').textContent = state.totals.urlSources;
   document.getElementById('statText').textContent = state.totals.textSources;
@@ -931,30 +918,6 @@ document.getElementById('refreshBtn').addEventListener('click', function () {
     .then(function (data) { state = data; render(); })
     .catch(function (e) { alert(e.message); })
     .then(function () { btn.disabled = false; btn.textContent = '刷新'; });
-});
-document.getElementById('relayBtn').addEventListener('click', function () {
-  api('/api/relay-settings').then(function (data) {
-    var body = field('fRelayUrl', '中转地址', data.url, '例如 http://服务器IP:18081')
-      + '<div class="field"><label for="fRelaySecret">中转密码</label>'
-      + '<div style="display:flex;gap:8px;align-items:center">'
-      + '<input id="fRelaySecret" type="password" value="" placeholder="'
-      + (data.configured ? '已保存，不改就留空' : '安装中转时显示的密码') + '" style="flex:1">'
-      + '<button class="btn btn-plain" id="relayEye" type="button" aria-label="显示或隐藏密码">显示</button></div>'
-      + '<div class="hint">中转装在自己的服务器上，机场订阅直拉失败时自动改走中转，传输加密。地址清空保存就是停用中转。</div></div>';
-    openSheet('中转设置', body, function () {
-      return api('/api/relay-settings', {
-        method: 'POST',
-        body: { url: val('fRelayUrl'), secret: document.getElementById('fRelaySecret').value.trim() }
-      });
-    });
-    document.getElementById('relayEye').addEventListener('click', function () {
-      var input = document.getElementById('fRelaySecret');
-      var show = input.type === 'password';
-      input.type = show ? 'text' : 'password';
-      this.textContent = show ? '隐藏' : '显示';
-      this.style.color = show ? 'var(--accent)' : '';
-    });
-  }).catch(function (e) { alert(e.message); });
 });
 document.getElementById('passwordBtn').addEventListener('click', function () {
   var body = field('fCurrent', '当前密码', '', '', 'password')
