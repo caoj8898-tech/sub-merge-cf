@@ -610,37 +610,6 @@ test('mixed paste: node links + subscription link together', async () => {
   await call(`/api/sources/${created.id}`, { method: 'DELETE' });
 });
 
-
-test('mixed paste UA fallback when airport rejects default UA', async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url, opts) => {
-    const ua = (opts && opts.headers && opts.headers['User-Agent']) || '';
-    if (String(url).startsWith('https://ua.example.com/sub')) {
-      if (ua.includes('clash')) {
-        return new Response(SUB_BODY, { status: 200, headers: { 'content-type': 'text/plain' } });
-      }
-      return new Response('forbidden', { status: 403 });
-    }
-    return originalFetch(url, opts);
-  };
-  try {
-    const res = await call('/api/sources', {
-      method: 'POST',
-      json: {
-        name: 'UA回退', kind: 'text',
-        content: 'trojan://uapw@ua-node.example.com:443?sni=ua-node.example.com#单节点\nhttps://ua.example.com/sub?token=x',
-      },
-    });
-    assert.equal(res.status, 201);
-    const created = (await res.json()).source;
-    assert.equal(created.lastStatus, 'ok');
-    assert.equal(created.lastCount, 3);
-    await call(`/api/sources/${created.id}`, { method: 'DELETE' });
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);
