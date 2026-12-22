@@ -39,7 +39,7 @@ function escapeRegExp(s) {
 }
 
 function stripQuotes(s) {
-  return s.replace(/^[「『""''《【\[]/, '').replace(/[」』""''》】\]]$/, '').trim();
+  return s.replace(/^[「『""''“”‘’《【\[]/, '').replace(/[」』""''“”‘’》】\]]$/, '').trim();
 }
 
 function cleanTarget(raw) {
@@ -50,7 +50,7 @@ function cleanTarget(raw) {
     t = t.replace(/(节点|文字)$/, '').trim();
   }
   // Quoted literal: keep inner text as-is (brackets included in the name).
-  const quoted = t.match(/^[「『""''](.+)[」』""'']$/);
+  const quoted = t.match(/^[「『""''“”‘’](.+)[」』""''“”‘’]$/);
   if (quoted) return quoted[1];
   return t;
 }
@@ -69,6 +69,16 @@ function splitKeywords(raw) {
     .split(/和|或|、|\/|\|/)
     .map((s) => stripQuotes(s.replace(/^(包含|含有)/, '').replace(/(的节点|节点)$/, '').trim()))
     .filter(Boolean);
+}
+
+const INFO_KEYWORDS = ['剩余流量', '流量', '官网', '到期', '过期', '续费', '重置', '套餐', '距离下次', '信息'];
+function expandInfoKeywords(keywords) {
+  const out = [];
+  for (const k of keywords) {
+    if (k === '信息' || k === '信息文字') out.push(...INFO_KEYWORDS);
+    else out.push(k);
+  }
+  return [...new Set(out)];
 }
 
 function splitSentences(text) {
@@ -108,7 +118,12 @@ export function parseInstructions(text) {
       if (keywords.length) { rules.push({ type: 'include', keywords }); continue; }
     }
     if ((m = s.match(/^(?:排除|不要|去掉包含|删除包含|移除包含)(.+)$/))) {
-      const keywords = splitKeywords(m[1]);
+      const keywords = expandInfoKeywords(splitKeywords(m[1]));
+      if (keywords.length) { rules.push({ type: 'exclude', keywords }); continue; }
+    }
+    // “去掉官网节点 / 去掉含信息文字的节点” means drop whole nodes, not text.
+    if ((m = s.match(/^(?:去掉|删除|移除|去除|排除)(?:含|包含|含有)?(.+?)(?:的)?节点$/))) {
+      const keywords = expandInfoKeywords(splitKeywords(m[1].replace(/文字$/, '')));
       if (keywords.length) { rules.push({ type: 'exclude', keywords }); continue; }
     }
     if ((m = s.match(/^(?:去掉|删除|移除|去除)(开头|前面|前缀|结尾|后面|后缀|中间|所有|全部)?(?:的)?(.+)$/))) {
