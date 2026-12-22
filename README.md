@@ -1,4 +1,4 @@
-# 合并订阅（sub-merge-cf）v1.4.2
+# 合并订阅（sub-merge-cf）v1.5.0
 
 手动添加节点 / 订阅，合并成一条订阅链接的 Cloudflare Workers + D1 小工具。
 在网页管理页里添加机场订阅链接、单个节点或整份配置，开关控制每个来源是否计入，
@@ -87,3 +87,16 @@
 
 注意：默认 http 明文访问，建议套域名 + nginx/Caddy 反代加 https。
 CF 版和 VPS 版数据不互通。
+
+## 中转（v1.5.0 起）
+
+有些机场订阅域名套了 Cloudflare 又用非标准端口（如 5555），CF 版直拉会被
+Cloudflare 拦下（HTTP 520）。把中转装到自己的服务器上，CF 版拉不到时自动
+改走中转，传输加密，面板和数据不动。
+
+一条命令安装（仓库公开，不用令牌）：
+
+    rm -rf /tmp/sub-merge-cf-main && curl -fsSL https://github.com/caoj8898-tech/sub-merge-cf/archive/refs/heads/main.tar.gz | tar xz -C /tmp && cd /tmp/sub-merge-cf-main && sudo bash relay/install.sh
+
+菜单选 1，装完显示中转地址和密码，填到 CF 版管理页「中转设置」里一次即可。
+中转每天自动检查仓库更新。换服务器重复上面一条命令，再改中转设置。
