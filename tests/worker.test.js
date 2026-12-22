@@ -610,6 +610,40 @@ test('mixed paste: node links + subscription link together', async () => {
   await call(`/api/sources/${created.id}`, { method: 'DELETE' });
 });
 
+
+test('UA rotation: clash UA rejected, Shadowrocket UA accepted', async () => {
+  const originalFetch = globalThis.fetch;
+  const seenUas = [];
+  globalThis.fetch = async (url, opts) => {
+    const ua = (opts && opts.headers && opts.headers['User-Agent']) || '';
+    if (String(url).startsWith('https://ua2.example.com/sub')) {
+      seenUas.push(ua);
+      if (ua.includes('Shadowrocket')) {
+        return new Response(SUB_BODY, { status: 200, headers: { 'content-type': 'text/plain' } });
+      }
+      return new Response('forbidden', { status: 403 });
+    }
+    return originalFetch(url, opts);
+  };
+  try {
+    const res = await call('/api/sources', {
+      method: 'POST',
+      json: {
+        name: 'UA轮换', kind: 'text',
+        content: 'trojan://uapw2@ua2-node.example.com:443?sni=ua2-node.example.com#单节点\nhttps://ua2.example.com/sub?token=x',
+      },
+    });
+    assert.equal(res.status, 201);
+    const created = (await res.json()).source;
+    assert.equal(created.lastStatus, 'ok');
+    assert.equal(created.lastCount, 3);
+    assert.ok(seenUas[0].includes('clash.meta'));
+    await call(`/api/sources/${created.id}`, { method: 'DELETE' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);
