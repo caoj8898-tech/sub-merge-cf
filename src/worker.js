@@ -1,4 +1,4 @@
-// sub-merge-cf v1.6.4 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.6.5 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.6.4';
+const VERSION = '1.6.5';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -626,6 +626,7 @@ async function buildState(env, origin) {
       configured: !!(await configGet(env, 'helper_secret_hash')),
       online: helperLastSeen > 0 && Date.now() - helperLastSeen < 3 * 60 * 1000,
       lastSeen: helperLastSeen,
+      lastReport: (await configGet(env, 'helper_last_report')) || '',
     },
     totals: {
       flow: aggregateFlow(rows),
@@ -850,6 +851,8 @@ async function handleApi(request, env, url) {
     const contents = results.filter((r) => r && r.content).map((r) => r.content);
     const errors = results.filter((r) => r && r.error).map((r) => r.error);
     if (!contents.length) {
+      await configSet(env, 'helper_last_report',
+        '来源' + row.id + ' 助手拉取失败：' + (errors[0] || '无内容'));
       await env.DB.prepare('UPDATE sources SET last_status = ?, last_fetch_at = ? WHERE id = ?')
         .bind('error: VPS助手也拉不到 ' + (errors[0] || ''), Date.now(), row.id).run();
       return json({ ok: false });
@@ -875,6 +878,8 @@ async function handleApi(request, env, url) {
       JSON.stringify(nodes), Date.now(), status, nodes.length,
       flow ? JSON.stringify(flow) : '', flow ? JSON.stringify(flow) : '', row.id,
     ).run();
+    await configSet(env, 'helper_last_report',
+      '来源' + row.id + ' 助手拉到 ' + nodes.length + ' 个节点');
     return json({ ok: true, count: nodes.length });
   }
 

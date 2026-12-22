@@ -311,7 +311,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.6.4</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.6.5</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -626,7 +626,8 @@ function render() {
   var shownSubs = state.subscriptions.filter(function (x) { return matchQ(x.name) || matchQ(x.remarkText); });
   var hs = document.getElementById('helperStatus');
   if (hs && state.helper) {
-    hs.textContent = state.helper.online ? '· 在线' : (state.helper.configured ? '· 离线' : '· 未安装');
+    hs.textContent = (state.helper.online ? '· 在线' : (state.helper.configured ? '· 离线' : '· 未安装'))
+      + (state.helper.lastReport ? ' · ' + state.helper.lastReport : '');
     hs.style.color = state.helper.online ? '#30d158' : '#ff9500';
   }
   document.getElementById('subList').innerHTML = shownSubs.length
