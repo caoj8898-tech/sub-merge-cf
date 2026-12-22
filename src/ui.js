@@ -311,7 +311,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.6.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.6.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -543,11 +543,9 @@ function sourceRow(s) {
     + '<div class="info"><div class="name"><span class="dot ' + dotCls + '"></span>' + esc(s.name) + prefix + '</div>'
     + '<div class="meta">' + meta + '</div>' + flowHtml(s.flow) + '</div>'
     + '<label class="switch"><input type="checkbox" data-toggle="' + s.id + '"' + (s.enabled ? ' checked' : '') + '><span class="track"></span><span class="knob"></span></label>'
-    + '<button class="edit" type="button" data-source-link="' + s.id + '">链接</button>'
-    + '<button class="edit" type="button" data-browser-fetch="' + s.id + '">浏览器拉取</button>'
+    + '<button class="edit" type="button" data-source-link="' + s.id + '">订阅链接</button>'
     + '<button class="edit" type="button" data-preview="' + s.id + '">预览</button>'
-    + '<button class="edit" type="button" data-rename="' + s.id + '">改名/过滤</button>'
-    + '<button class="edit" type="button" data-edit="' + s.id + '">编辑</button>'
+    + '<button class="edit" type="button" data-rename="' + s.id + '">节点编辑</button>'
     + '<button class="del" type="button" data-del="' + s.id + '">删除</button>'
     + '</div>';
 }
