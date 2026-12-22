@@ -1,4 +1,4 @@
-// sub-merge-cf v1.5.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.5.1 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -1108,6 +1108,37 @@ async function handleApi(request, env, url) {
       await fetchSource(env, await getSource(env, id));
     }
     return json({ source: sourceToApi(await getSource(env, id)) });
+  }
+
+  const browserFetchMatch = path.match(/^\/api\/sources\/(\d+)\/browser-fetch$/);
+  if (browserFetchMatch) {
+    if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
+    const row = await getSource(env, Number(browserFetchMatch[1]));
+    if (!row) return json({ error: '来源不存在' }, 404);
+    const body = await readJson(request);
+    const content = typeof body.content === 'string' ? body.content : '';
+    if (!content) throw new HttpError(400, '浏览器没有拉到内容');
+    if (content.length > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
+    let nodes;
+    let status = 'ok';
+    if (row.kind === 'text') {
+      const resolved = await resolveTextContent(
+        row.content.replace(/https?:\/\/\S+/g, '').trim() + '\n' + content,
+        row.user_agent,
+      ).catch(() => null);
+      if (resolved) {
+        nodes = resolved.nodes;
+        status = resolved.status;
+      }
+    }
+    if (!nodes) {
+      nodes = parseAny(content).nodes || [];
+    }
+    if (!nodes.length) throw new HttpError(400, '浏览器拉到的内容里没有解析到节点');
+    await env.DB.prepare(
+      'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ? WHERE id = ?',
+    ).bind(JSON.stringify(nodes), Date.now(), status, nodes.length, row.id).run();
+    return json({ source: sourceToApi(await getSource(env, row.id)) });
   }
 
   const previewMatch = path.match(/^\/api\/sources\/(\d+)\/nodes$/);

@@ -304,7 +304,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.5.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.5.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -528,6 +528,7 @@ function sourceRow(s) {
     + '<div class="info"><div class="name"><span class="dot ' + dotCls + '"></span>' + esc(s.name) + prefix + '</div>'
     + '<div class="meta">' + meta + '</div>' + flowHtml(s.flow) + '</div>'
     + '<label class="switch"><input type="checkbox" data-toggle="' + s.id + '"' + (s.enabled ? ' checked' : '') + '><span class="track"></span><span class="knob"></span></label>'
+    + '<button class="edit" type="button" data-browser-fetch="' + s.id + '">浏览器拉取</button>'
     + '<button class="edit" type="button" data-preview="' + s.id + '">预览</button>'
     + '<button class="edit" type="button" data-edit="' + s.id + '">编辑</button>'
     + '<button class="del" type="button" data-del="' + s.id + '">删除</button>'
@@ -887,6 +888,36 @@ function openSubSheet(sub, draft) {
 }
 
 document.getElementById('searchInput').addEventListener('input', function () { render(); });
+function browserFetchSource(source, btn) {
+  var urls = source.kind === 'url'
+    ? [source.content]
+    : (String(source.content || '').match(/https?:\\/\\/[^\\s]+/g) || []);
+  if (!urls.length) { alert('这个来源里没有订阅链接'); return; }
+  btn.disabled = true;
+  btn.textContent = '拉取中…';
+  var texts = [];
+  var chain = Promise.resolve();
+  urls.forEach(function (u) {
+    chain = chain.then(function () {
+      return fetch(u, { headers: { Accept: '*/*' } }).then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.text();
+      }).then(function (text) { texts.push(text); });
+    });
+  });
+  chain.then(function () {
+    return api('/api/sources/' + source.id + '/browser-fetch', {
+      method: 'POST', body: { content: texts.join('\\n') }
+    });
+  }).then(function () {
+    return loadState();
+  }).catch(function (e) {
+    alert('浏览器拉取失败：' + e.message + '。可能是机场不允许浏览器跨域拉取，只能手动粘订阅内容。');
+  }).then(function () {
+    btn.disabled = false;
+    btn.textContent = '浏览器拉取';
+  });
+}
 function openPreviewSheet(source) {
   api('/api/sources/' + source.id + '/nodes').then(function (data) {
     var tab = 'kept';
@@ -963,6 +994,12 @@ document.getElementById('mainView').addEventListener('click', function (e) {
         .then(loadState)
         .catch(function (err) { alert(err.message); });
     }
+    return;
+  }
+  var browserFetchId = t.getAttribute('data-browser-fetch');
+  if (browserFetchId) {
+    var bs = state.sources.filter(function (x) { return String(x.id) === browserFetchId; })[0];
+    if (bs) browserFetchSource(bs, t);
     return;
   }
   var previewId = t.getAttribute('data-preview');
