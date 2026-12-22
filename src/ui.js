@@ -46,6 +46,25 @@ export function adminHtml() {
   .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
   .card h2 { font-size: 15px; font-weight: 600; color: var(--secondary); }
   .add-btn { border: none; background: none; color: var(--accent); font-size: 15px; font-weight: 600; cursor: pointer; padding: 2px 0; font-family: inherit; }
+  .search-wrap { position: relative; margin-bottom: 16px; }
+  .search-wrap input { width: 100%; border: none; background: var(--card); border-radius: 999px; padding: 11px 16px 11px 38px; font-size: 15px; color: var(--text); box-shadow: var(--shadow); font-family: inherit; outline: none; }
+  .search-wrap .mag { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--secondary); font-size: 15px; }
+  .flow-bar { height: 6px; border-radius: 99px; background: var(--code-bg); overflow: hidden; margin: 8px 0 4px; }
+  .flow-fill { height: 100%; border-radius: 99px; background: var(--green); }
+  .flow-fill.warn { background: #ff9f0a; }
+  .flow-fill.full { background: var(--red); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 99px; background: var(--green); margin-right: 6px; }
+  .dot.err { background: var(--red); }
+  .dot.off { background: var(--secondary); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .chip { border: 1px solid var(--sep); background: none; border-radius: 999px; padding: 5px 12px; font-size: 13px; color: var(--secondary); cursor: pointer; font-family: inherit; }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .seg { display: flex; background: var(--code-bg); border-radius: 11px; padding: 2px; margin: 4px 0 8px; }
+  .seg button { flex: 1; border: none; background: none; font-size: 14px; padding: 7px; border-radius: 9px; color: var(--secondary); cursor: pointer; font-family: inherit; }
+  .seg button.on { background: var(--card); color: var(--text); font-weight: 600; box-shadow: var(--shadow); }
+  .node-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; padding: 8px 0; border-bottom: 1px solid var(--sep); }
+  .node-row:last-child { border-bottom: none; }
+  .node-tag { font-size: 11px; color: var(--accent); border: 1px solid var(--sep); padding: 1px 8px; border-radius: 99px; flex: none; }
   .stats { display: flex; gap: 12px; }
   .stat { flex: 1; text-align: center; padding: 6px 0; }
   .stat .num { font-size: 34px; font-weight: 700; line-height: 1.1; }
@@ -181,12 +200,14 @@ export function adminHtml() {
   </div>
 
   <div id="mainView" class="hidden">
+    <div class="search-wrap"><span class="mag">⌕</span><input id="searchInput" type="search" placeholder="搜索订阅、来源"></div>
     <div class="card">
       <div class="card-head"><h2>总览</h2></div>
       <div class="stats">
         <div class="stat"><div class="num" id="statSubs">0</div><div class="label">合并订阅</div></div>
         <div class="stat"><div class="num" id="statUrl">0</div><div class="label">订阅来源</div></div>
         <div class="stat"><div class="num" id="statText">0</div><div class="label">混合粘贴</div></div>
+        <div class="stat"><div class="num" id="statFlow">—</div><div class="label">流量已用</div></div>
       </div>
     </div>
 
@@ -217,6 +238,18 @@ export function adminHtml() {
           <div class="info"><div class="name" id="convertFormatName">Clash / Clash Meta</div>
           <div class="meta">点这里选格式：通用 / 明文 / Clash / sing-box / Surge / Quantumult X / Loon</div></div>
           <span class="chev">›</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>拉取身份和处理</label>
+        <div class="chips" id="convertChips">
+          <button class="chip on" type="button" data-convert-ua="auto">身份：自动</button>
+          <button class="chip" type="button" data-convert-ua="clash">Clash</button>
+          <button class="chip" type="button" data-convert-ua="shadowrocket">小火箭</button>
+          <button class="chip" type="button" data-convert-ua="v2rayng">v2rayNG</button>
+          <button class="chip on" type="button" data-convert-opt="dedupe">去重</button>
+          <button class="chip" type="button" data-convert-opt="sort">按名称排序</button>
+          <button class="chip" type="button" data-convert-opt="filterInfo">过滤信息节点</button>
         </div>
       </div>
       <div class="form-err hidden" id="convertErr"></div>
@@ -271,7 +304,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.4.3</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.5.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -442,6 +475,28 @@ var FORMATS = [
   ['loon', 'Loon', '…/loon · Loon 配置']
 ];
 
+function fmtBytes(n) {
+  if (!n && n !== 0) return '';
+  var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var i = 0;
+  var v = Number(n);
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(1)) + ' ' + units[i];
+}
+function flowHtml(flow) {
+  if (!flow || !flow.total) return '';
+  var used = (flow.upload || 0) + (flow.download || 0);
+  var pct = Math.min(100, Math.round(used / flow.total * 100));
+  var cls = pct >= 90 ? 'full' : (pct >= 70 ? 'warn' : '');
+  var text = '流量 ' + fmtBytes(used) + ' / ' + fmtBytes(flow.total)
+    + ' · 剩余 ' + fmtBytes(Math.max(0, flow.total - used));
+  if (flow.expire) {
+    var days = Math.ceil((flow.expire * 1000 - Date.now()) / 86400000);
+    text += days >= 0 ? ' · ' + days + ' 天后到期' : ' · 已到期';
+  }
+  return '<div class="flow-bar"><div class="flow-fill ' + cls + '" style="width:' + pct + '%"></div></div>'
+    + '<div class="meta">' + text + '</div>';
+}
 function sourceRow(s) {
   var meta = '';
   var countText = s.hasRules
@@ -467,10 +522,13 @@ function sourceRow(s) {
     meta += '<br>' + esc(truncate(firstLine, 72));
   }
   var prefix = s.prefix ? ' <span class="prefix">[' + esc(s.prefix) + ']</span>' : '';
+  var failed = s.lastStatus && s.lastStatus.indexOf('error') === 0;
+  var dotCls = !s.enabled ? 'off' : (failed ? 'err' : '');
   return '<div class="row">'
-    + '<div class="info"><div class="name">' + esc(s.name) + prefix + '</div>'
-    + '<div class="meta">' + meta + '</div></div>'
+    + '<div class="info"><div class="name"><span class="dot ' + dotCls + '"></span>' + esc(s.name) + prefix + '</div>'
+    + '<div class="meta">' + meta + '</div>' + flowHtml(s.flow) + '</div>'
     + '<label class="switch"><input type="checkbox" data-toggle="' + s.id + '"' + (s.enabled ? ' checked' : '') + '><span class="track"></span><span class="knob"></span></label>'
+    + '<button class="edit" type="button" data-preview="' + s.id + '">预览</button>'
     + '<button class="edit" type="button" data-edit="' + s.id + '">编辑</button>'
     + '<button class="del" type="button" data-del="' + s.id + '">删除</button>'
     + '</div>';
@@ -485,7 +543,7 @@ function subRow(sub) {
   if (!sub.enabled) meta += ' · <span class="off">已停用，链接拉不到更新</span>';
   var html = '<div class="sub-row"><div class="sub-head" data-sub-head="' + sub.id + '">'
     + '<div class="info"><div class="name">' + esc(sub.name) + remarkNote + '</div>'
-    + '<div class="meta">' + meta + '</div></div>'
+    + '<div class="meta">' + meta + '</div>' + flowHtml(sub.flow) + '</div>'
     + '<label class="switch"><input type="checkbox" data-sub-toggle="' + sub.id + '"'
     + (sub.enabled ? ' checked' : '') + '><span class="track"></span><span class="knob"></span></label>'
     + '<button class="edit" type="button" data-sub-edit="' + sub.id + '">编辑</button>'
@@ -499,6 +557,9 @@ function subRow(sub) {
       + '" alt="订阅二维码" width="132" height="132"></div>'
       + '<div class="qr-note">通用链接，备注名 <b>' + esc(sub.remarkText)
       + '</b>，Shadowrocket（小火箭）/ Karing / v2rayN / NekoBox / Hiddify 扫码或粘贴导入。其它软件点下面展开对应的链接。</div></div>'
+      + '<div class="chips">' + FORMATS.map(function (f) {
+          return '<button class="chip" type="button" data-copy="' + esc(sub.links[f[0]] || '') + '">复制 ' + esc(f[1].split('（')[0]) + '</button>';
+        }).join('') + '</div>'
       + '<div class="action" style="border-bottom:none;padding-bottom:2px;cursor:pointer" data-fmt-toggle="' + sub.id + '">'
       + '<div class="info"><div class="title" style="font-size:15px">其它软件格式链接</div>'
       + '<div class="desc">明文 / Clash / sing-box / Surge / Quantumult X / Loon，点开再复制</div></div>'
@@ -537,16 +598,23 @@ function render() {
   document.getElementById('statSubs').textContent = state.totals.subscriptions;
   document.getElementById('statUrl').textContent = state.totals.urlSources;
   document.getElementById('statText').textContent = state.totals.textSources;
+  var totalFlow = state.totals.flow;
+  document.getElementById('statFlow').textContent = totalFlow && totalFlow.total
+    ? Math.min(100, Math.round(((totalFlow.upload || 0) + (totalFlow.download || 0)) / totalFlow.total * 100)) + '%'
+    : '—';
+  var query = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+  var matchQ = function (name) { return !query || String(name || '').toLowerCase().indexOf(query) >= 0; };
   if (expandedSubId === null && state.subscriptions.length) {
     expandedSubId = state.subscriptions[0].id;
   }
-  document.getElementById('subList').innerHTML = state.subscriptions.length
-    ? state.subscriptions.map(subRow).join('')
+  var shownSubs = state.subscriptions.filter(function (x) { return matchQ(x.name) || matchQ(x.remarkText); });
+  document.getElementById('subList').innerHTML = shownSubs.length
+    ? shownSubs.map(subRow).join('')
     : '<div class="empty">还没有合并订阅。点右上角「＋ 新建」，给每人或每台设备建一条。</div>';
   document.getElementById('shortList').innerHTML = (state.shortLinks || []).map(shortRow).join('');
 
-  var urls = state.sources.filter(function (s) { return s.kind === 'url'; });
-  var texts = state.sources.filter(function (s) { return s.kind === 'text'; });
+  var urls = state.sources.filter(function (s) { return s.kind === 'url' && matchQ(s.name); });
+  var texts = state.sources.filter(function (s) { return s.kind === 'text' && matchQ(s.name); });
   document.getElementById('urlList').innerHTML = urls.length
     ? urls.map(sourceRow).join('')
     : '<div class="empty">还没有订阅来源。点右上角「＋ 添加订阅」，把机场订阅链接加进来。</div>';
@@ -818,6 +886,33 @@ function openSubSheet(sub, draft) {
   });
 }
 
+document.getElementById('searchInput').addEventListener('input', function () { render(); });
+function openPreviewSheet(source) {
+  api('/api/sources/' + source.id + '/nodes').then(function (data) {
+    var tab = 'kept';
+    function body() {
+      var list = tab === 'kept' ? data.kept : data.filtered;
+      var rows = list.length
+        ? list.map(function (n) {
+            return '<div class="node-row"><span>' + esc(n.name) + '</span>'
+              + '<span class="node-tag">' + esc(n.type) + '</span></div>';
+          }).join('')
+        : '<div class="empty">' + (tab === 'kept' ? '没有节点。' : '没有被过滤的节点。') + '</div>';
+      return '<div class="seg">'
+        + '<button type="button" data-preview-tab="kept" class="' + (tab === 'kept' ? 'on' : '') + '">保留 ' + data.keptTotal + '</button>'
+        + '<button type="button" data-preview-tab="filtered" class="' + (tab === 'filtered' ? 'on' : '') + '">已过滤 ' + data.filteredTotal + '</button>'
+        + '</div>' + rows;
+    }
+    openSheet('节点预览 · ' + source.name, '<div id="previewBody">' + body() + '</div>',
+      function () { return Promise.resolve(); }, '完成');
+    document.getElementById('previewBody').addEventListener('click', function (e) {
+      var next = e.target.getAttribute && e.target.getAttribute('data-preview-tab');
+      if (!next) return;
+      tab = next;
+      document.getElementById('previewBody').innerHTML = body();
+    });
+  }).catch(function (e) { alert(e.message); });
+}
 document.getElementById('addSubBtn').addEventListener('click', function () { openSubSheet(null); });
 document.getElementById('addUrlBtn').addEventListener('click', function () { openSourceSheet('url', null); });
 document.getElementById('addTextBtn').addEventListener('click', function () { openSourceSheet('text', null); });
@@ -868,6 +963,12 @@ document.getElementById('mainView').addEventListener('click', function (e) {
         .then(loadState)
         .catch(function (err) { alert(err.message); });
     }
+    return;
+  }
+  var previewId = t.getAttribute('data-preview');
+  if (previewId) {
+    var ps = state.sources.filter(function (x) { return String(x.id) === previewId; })[0];
+    if (ps) openPreviewSheet(ps);
     return;
   }
   var editId = t.getAttribute('data-edit');
@@ -963,6 +1064,22 @@ document.getElementById('convertFormatRow').addEventListener('click', function (
     });
   });
 });
+var convertUa = 'auto';
+var convertOpts = { dedupe: true, sort: false, filterInfo: false };
+document.getElementById('convertChips').addEventListener('click', function (e) {
+  var ua = e.target.getAttribute && e.target.getAttribute('data-convert-ua');
+  var opt = e.target.getAttribute && e.target.getAttribute('data-convert-opt');
+  if (ua) {
+    convertUa = ua;
+    document.querySelectorAll('[data-convert-ua]').forEach(function (chip) {
+      chip.classList.toggle('on', chip.getAttribute('data-convert-ua') === ua);
+    });
+  }
+  if (opt) {
+    convertOpts[opt] = !convertOpts[opt];
+    e.target.classList.toggle('on', convertOpts[opt]);
+  }
+});
 document.getElementById('convertBtn').addEventListener('click', function () {
   var btn = this;
   var errEl = document.getElementById('convertErr');
@@ -971,7 +1088,14 @@ document.getElementById('convertBtn').addEventListener('click', function () {
   btn.textContent = '转换中…';
   api('/api/convert', {
     method: 'POST',
-    body: { content: document.getElementById('convertInput').value, target: convertTarget }
+    body: {
+      content: document.getElementById('convertInput').value,
+      target: convertTarget,
+      ua: convertUa,
+      dedupe: convertOpts.dedupe,
+      sort: convertOpts.sort ? 'name' : 'original',
+      filterInfo: convertOpts.filterInfo
+    }
   }).then(function (data) {
     document.getElementById('convertResultLabel').textContent = '转换结果 · ' + data.count + ' 个节点';
     document.getElementById('convertResult').value = data.result;

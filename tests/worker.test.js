@@ -644,6 +644,47 @@ test('UA rotation: clash UA rejected, Shadowrocket UA accepted', async () => {
   }
 });
 
+
+test('flow info from subscription-userinfo header + node preview', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).startsWith('https://flow.example.com/sub')) {
+      return new Response(SUB_BODY, {
+        status: 200,
+        headers: {
+          'content-type': 'text/plain',
+          'subscription-userinfo': 'upload=1073741824; download=10737418240; total=107374182400; expire=1893456000',
+        },
+      });
+    }
+    return originalFetch(url, opts);
+  };
+  try {
+    let res = await call('/api/sources', {
+      method: 'POST',
+      json: { name: '流量来源', kind: 'url', content: 'https://flow.example.com/sub?token=x' },
+    });
+    assert.equal(res.status, 201);
+    const created = (await res.json()).source;
+    assert.equal(created.flow.total, 107374182400);
+    assert.equal(created.flow.expire, 1893456000);
+
+    res = await call(`/api/sources/${created.id}/nodes`);
+    assert.equal(res.status, 200);
+    const preview = await res.json();
+    assert.equal(preview.keptTotal, 2);
+    assert.equal(preview.filteredTotal, 0);
+    assert.ok(preview.kept[0].type);
+
+    res = await call('/api/state');
+    const state = await res.json();
+    assert.ok(state.totals.flow.total >= 107374182400);
+    await call(`/api/sources/${created.id}`, { method: 'DELETE' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);

@@ -1,4 +1,4 @@
-// sub-merge-cf v1.4.3 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.5.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.4.3';
+const VERSION = '1.5.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -59,7 +59,8 @@ const SCHEMA = [
     rules TEXT DEFAULT '',
     exclude_regex TEXT DEFAULT '',
     include_regex TEXT DEFAULT '',
-    rename_rules TEXT DEFAULT ''
+    rename_rules TEXT DEFAULT '',
+    flow_info TEXT DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,6 +100,7 @@ function ensureSchema(env) {
         exclude_regex: "TEXT DEFAULT ''",
         include_regex: "TEXT DEFAULT ''",
         rename_rules: "TEXT DEFAULT ''",
+        flow_info: "TEXT DEFAULT ''",
       });
       await addMissingColumns(env, 'subscriptions', {
         dedupe: "TEXT DEFAULT 'connection'",
@@ -421,6 +423,7 @@ function sourceToApi(row) {
     includeRegex: row.include_regex || '',
     renameRules: row.rename_rules || '',
     displayCount: processedNodes(row).length,
+    flow: parseFlowInfo(row.flow_info),
     hasSubscriptionLinks: hasSubscriptionLinks(row),
     hasRules: hasCleanupRules(row.rules, {
       excludeRegex: row.exclude_regex,
@@ -428,6 +431,26 @@ function sourceToApi(row) {
       renameRules: row.rename_rules,
     }),
   };
+}
+function parseFlowInfo(raw) {
+  try {
+    const flow = JSON.parse(raw || '');
+    return flow && typeof flow === 'object' ? flow : null;
+  } catch {
+    return null;
+  }
+}
+function parseFlowHeader(header) {
+  if (!header) return null;
+  const flow = {};
+  for (const part of String(header).split(';')) {
+    const [key, value] = part.split('=').map((x) => (x || '').trim());
+    const num = Number(value);
+    if (['upload', 'download', 'total', 'expire'].includes(key) && Number.isFinite(num)) {
+      flow[key] = num;
+    }
+  }
+  return Object.keys(flow).length ? flow : null;
 }
 function regexOptsOf(row) {
   return {
@@ -481,10 +504,11 @@ function prefixedNodes(row) {
 async function fetchSource(env, row) {
   const now = Date.now();
   try {
-    const { text, nodes } = await fetchSubscriptionNodes(row.content, row.user_agent);
+    const { text, nodes, flow } = await fetchSubscriptionNodes(row.content, row.user_agent);
     await env.DB.prepare(
-      'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ?, content_hash = ? WHERE id = ?',
-    ).bind(JSON.stringify(nodes), now, 'ok', nodes.length, await sha256Hex(text), row.id).run();
+      'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ?, content_hash = ?, flow_info = ? WHERE id = ?',
+    ).bind(JSON.stringify(nodes), now, 'ok', nodes.length, await sha256Hex(text),
+      flow ? JSON.stringify(flow) : (row.flow_info || ''), row.id).run();
     return true;
   } catch (e) {
     const msg = (e && e.message) || '拉取失败';
@@ -499,10 +523,11 @@ async function fetchSource(env, row) {
 async function refreshMixedSource(env, row) {
   const now = Date.now();
   try {
-    const { nodes, status } = await resolveTextContent(row.content, row.user_agent);
+    const { nodes, status, flow } = await resolveTextContent(row.content, row.user_agent);
     await env.DB.prepare(
-      'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ? WHERE id = ?',
-    ).bind(JSON.stringify(nodes), now, status, nodes.length, row.id).run();
+      'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ?, flow_info = ? WHERE id = ?',
+    ).bind(JSON.stringify(nodes), now, status, nodes.length,
+      flow ? JSON.stringify(flow) : (row.flow_info || ''), row.id).run();
     return true;
   } catch (e) {
     const msg = (e && e.message) || '拉取失败';
@@ -519,6 +544,21 @@ function needsRefresh(row) {
   return row.kind === 'url' || hasSubscriptionLinks(row);
 }
 
+function aggregateFlow(rows) {
+  let used = 0;
+  let total = 0;
+  let expire = null;
+  let any = false;
+  for (const row of rows) {
+    const flow = parseFlowInfo(row.flow_info);
+    if (!flow) continue;
+    any = true;
+    used += (flow.upload || 0) + (flow.download || 0);
+    total += flow.total || 0;
+    if (flow.expire && (!expire || flow.expire < expire)) expire = flow.expire;
+  }
+  return any ? { upload: 0, download: used, total, expire } : null;
+}
 async function buildState(env, origin) {
   const rows = await listSources(env);
   const subs = await listSubscriptions(env);
@@ -543,7 +583,9 @@ async function buildState(env, origin) {
         return true;
       });
     }
-    subscriptions.push(subscriptionToApi(sub, origin, sourceIds, counted.length));
+    const api = subscriptionToApi(sub, origin, sourceIds, counted.length);
+    api.flow = aggregateFlow(rows.filter((r) => selected.has(r.id)));
+    subscriptions.push(api);
   }
   const shortLinks = (await listShortLinks(env)).map((r) => ({
     id: r.id,
@@ -555,6 +597,7 @@ async function buildState(env, origin) {
   return {
     version: VERSION,
     totals: {
+      flow: aggregateFlow(rows),
       subscriptions: subs.length,
       urlSources: rows.filter((r) => r.kind === 'url').length,
       textSources: rows.filter((r) => r.kind === 'text').length,
@@ -629,7 +672,10 @@ async function fetchSubscriptionText(url, userAgent) {
   if (declared > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
   const buf = await res.arrayBuffer();
   if (buf.byteLength > MAX_FETCH_BYTES) throw new HttpError(400, '订阅内容过大（超过 4MB）');
-  return new TextDecoder().decode(buf);
+  return {
+    text: new TextDecoder().decode(buf),
+    flow: parseFlowHeader(res.headers.get('subscription-userinfo')),
+  };
 }
 
 // Fetch + parse with UA rotation: custom UA tries once; otherwise rotate
@@ -639,9 +685,9 @@ async function fetchSubscriptionNodes(url, userAgent) {
   let lastReason = '拉取失败';
   for (const ua of uas) {
     try {
-      const text = await fetchSubscriptionText(url, ua);
+      const { text, flow } = await fetchSubscriptionText(url, ua);
       const nodes = parseAny(text).nodes || [];
-      if (nodes.length) return { text, nodes };
+      if (nodes.length) return { text, nodes, flow };
       lastReason = '链接里没有解析到节点';
     } catch (e) {
       lastReason = (e && e.message) || '拉取失败';
@@ -673,13 +719,16 @@ async function resolveTextContent(content, userAgent) {
     nodes = parseAny(restText).nodes || [];
   }
   const failures = [];
+  let flow = null;
   if (subscriptionUrls.length) {
     const results = await Promise.allSettled(
       subscriptionUrls.map((u) => fetchSubscriptionNodes(u, userAgent)),
     );
     results.forEach((r) => {
-      if (r.status === 'fulfilled') nodes = nodes.concat(r.value.nodes);
-      else failures.push((r.reason && r.reason.message) || '拉取失败');
+      if (r.status === 'fulfilled') {
+        nodes = nodes.concat(r.value.nodes);
+        if (!flow && r.value.flow) flow = r.value.flow;
+      } else failures.push((r.reason && r.reason.message) || '拉取失败');
     });
   }
   if (!nodes.length) {
@@ -689,6 +738,7 @@ async function resolveTextContent(content, userAgent) {
   }
   return {
     nodes,
+    flow,
     status: failures.length ? `partial: ${failures.length} 个订阅链接拉取失败（${failures[0]}），已保留其余节点` : 'ok',
   };
 }
@@ -866,8 +916,19 @@ async function handleApi(request, env, url) {
     const target = typeof body.target === 'string' ? body.target : '';
     if (!content) throw new HttpError(400, '请粘贴订阅链接或节点内容');
     if (!(target in FORMATS)) throw new HttpError(400, '请选择要转换成的格式');
-    const { nodes } = await resolveTextContent(content);
-    const deduped = dedupeNodes(nodes);
+    const uaPresets = {
+      auto: '', clash: FETCH_UAS[0], shadowrocket: FETCH_UAS[1],
+      v2rayng: FETCH_UAS[2], surge: FETCH_UAS[3], browser: FETCH_UAS[4],
+    };
+    const ua = uaPresets[body.ua] !== undefined ? uaPresets[body.ua] : '';
+    const { nodes } = await resolveTextContent(content, ua);
+    let deduped = body.dedupe === false ? nodes : dedupeNodes(nodes);
+    if (body.filterInfo) {
+      deduped = applyCleanupRules(deduped, '排除剩余流量和官网和到期和重置', {});
+    }
+    if (body.sort === 'name') {
+      deduped = [...deduped].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh'));
+    }
     return json({
       result: FORMATS[target].produce(deduped, PROFILE_TITLE),
       count: deduped.length,
@@ -935,11 +996,13 @@ async function handleApi(request, env, url) {
 
     let parsed = [];
     let parsedStatus = 'ok';
+    let parsedFlow = null;
     if (kind === 'url') validateUrlContent(content);
     else {
       const resolved = await resolveTextContent(content, userAgent);
       parsed = resolved.nodes;
       parsedStatus = resolved.status;
+      parsedFlow = resolved.flow;
     }
 
     const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM sources').first();
@@ -947,13 +1010,14 @@ async function handleApi(request, env, url) {
     const inserted = await env.DB.prepare(
       `INSERT INTO sources (name, kind, content, prefix, user_agent, enabled, sort, created_at,
         last_fetch_at, last_status, last_count, parsed_nodes, content_hash,
-        rules, exclude_regex, include_regex, rename_rules)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
+        rules, exclude_regex, include_regex, rename_rules, flow_info)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
     ).bind(
       name, kind, content, prefix, userAgent, (maxRow ? maxRow.m : 0) + 1, now,
       kind === 'text' ? now : null, kind === 'text' ? parsedStatus : null,
       parsed.length, JSON.stringify(parsed),
       cleanup.rules, cleanup.excludeRegex, cleanup.includeRegex, cleanup.renameRules,
+      parsedFlow ? JSON.stringify(parsedFlow) : '',
     ).run();
     let id = inserted.meta && inserted.meta.last_row_id;
     if (!id) {
@@ -1019,11 +1083,13 @@ async function handleApi(request, env, url) {
 
     let parsed = null;
     let parsedStatus = 'ok';
+    let parsedFlow = null;
     if (contentChanged && row.kind === 'url') validateUrlContent(next.content);
     if (row.kind === 'text' && (contentChanged || (uaChanged && hasSubscriptionLinks(next)))) {
       const resolved = await resolveTextContent(next.content, next.user_agent);
       parsed = resolved.nodes;
       parsedStatus = resolved.status;
+      parsedFlow = resolved.flow;
     }
 
     await env.DB.prepare(
@@ -1035,12 +1101,34 @@ async function handleApi(request, env, url) {
 
     if (parsed) {
       await env.DB.prepare(
-        'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ? WHERE id = ?',
-      ).bind(JSON.stringify(parsed), Date.now(), parsedStatus, parsed.length, id).run();
+        'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ?, flow_info = ? WHERE id = ?',
+      ).bind(JSON.stringify(parsed), Date.now(), parsedStatus, parsed.length,
+        parsedFlow ? JSON.stringify(parsedFlow) : (row.flow_info || ''), id).run();
     } else if (row.kind === 'url' && (contentChanged || uaChanged)) {
       await fetchSource(env, await getSource(env, id));
     }
     return json({ source: sourceToApi(await getSource(env, id)) });
+  }
+
+  const previewMatch = path.match(/^\/api\/sources\/(\d+)\/nodes$/);
+  if (previewMatch) {
+    if (method !== 'GET') return json({ error: 'method not allowed' }, 405);
+    const row = await getSource(env, Number(previewMatch[1]));
+    if (!row) return json({ error: '来源不存在' }, 404);
+    const original = storedNodes(row);
+    const kept = processedNodes(row);
+    const keptNames = new Map();
+    for (const n of kept) keptNames.set(n.name, (keptNames.get(n.name) || 0) + 1);
+    const filtered = [];
+    for (const n of original) {
+      const count = keptNames.get(n.name) || 0;
+      if (count > 0) keptNames.set(n.name, count - 1);
+      else filtered.push(n);
+    }
+    const brief = (list) => list.slice(0, 300).map((n) => ({
+      name: n.name || '', type: n.type || '', server: n.server || '', port: n.port || '',
+    }));
+    return json({ kept: brief(kept), filtered: brief(filtered), keptTotal: kept.length, filteredTotal: filtered.length });
   }
 
   if (path === '/api/refresh') {
