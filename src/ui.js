@@ -289,6 +289,13 @@ export function adminHtml() {
       </div>
       <div class="action">
         <div class="info">
+          <div class="title">VPS 拉取助手 <span id="helperStatus"></span></div>
+          <div class="desc">机场拦 Cloudflare 拉不到时，助手在你的 VPS 上自动拉取并送回面板。装一次，以后全自动，不用开端口。</div>
+        </div>
+        <button class="btn btn-plain" id="helperBtn" type="button">安装命令</button>
+      </div>
+      <div class="action">
+        <div class="info">
           <div class="title">改登录密码</div>
           <div class="desc">管理页登录密码，和合并链接令牌分开。</div>
         </div>
@@ -304,7 +311,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.5.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.6.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -497,6 +504,12 @@ function flowHtml(flow) {
   return '<div class="flow-bar"><div class="flow-fill ' + cls + '" style="width:' + pct + '%"></div></div>'
     + '<div class="meta">' + text + '</div>';
 }
+function helperHintHtml() {
+  if (state.helper && state.helper.online) {
+    return '<br><span class="err">已自动排队，VPS 助手拉取中，1 分钟内自动补齐。</span>';
+  }
+  return '<br><span class="err">CF 拉不到这家机场，装 VPS 拉取助手后自动拉（管理卡里生成安装命令，VPS 上粘一行）。</span>';
+}
 function sourceRow(s) {
   var meta = '';
   var countText = s.hasRules
@@ -508,6 +521,7 @@ function sourceRow(s) {
     else meta += ' · 还没拉取过';
     if (s.lastStatus && s.lastStatus.indexOf('error') === 0) {
       meta += '<br><span class="err">拉取失败：' + esc(s.lastStatus.replace(/^error:\\s*/, '')) + '（该来源暂不计入合并）</span>';
+      meta += helperHintHtml();
     }
     meta += '<br>' + esc(truncate(s.content, 72));
   } else {
@@ -517,6 +531,7 @@ function sourceRow(s) {
       meta += '<br><span class="err">' + esc(s.lastStatus.replace(/^partial:\s*/, '')) + '</span>';
     } else if (s.lastStatus && s.lastStatus.indexOf('error') === 0) {
       meta += '<br><span class="err">订阅链接拉取失败（该来源暂不计入合并）</span>';
+      meta += helperHintHtml();
     }
     var firstLine = String(s.content || '').split('\\n')[0];
     meta += '<br>' + esc(truncate(firstLine, 72));
@@ -610,6 +625,11 @@ function render() {
     expandedSubId = state.subscriptions[0].id;
   }
   var shownSubs = state.subscriptions.filter(function (x) { return matchQ(x.name) || matchQ(x.remarkText); });
+  var hs = document.getElementById('helperStatus');
+  if (hs && state.helper) {
+    hs.textContent = state.helper.online ? '· 在线' : (state.helper.configured ? '· 离线' : '· 未安装');
+    hs.style.color = state.helper.online ? '#30d158' : '#ff9500';
+  }
   document.getElementById('subList').innerHTML = shownSubs.length
     ? shownSubs.map(subRow).join('')
     : '<div class="empty">还没有合并订阅。点右上角「＋ 新建」，给每人或每台设备建一条。</div>';
@@ -1077,6 +1097,17 @@ document.getElementById('refreshBtn').addEventListener('click', function () {
     .then(function (data) { state = data; render(); })
     .catch(function (e) { alert(e.message); })
     .then(function () { btn.disabled = false; btn.textContent = '刷新'; });
+});
+document.getElementById('helperBtn').addEventListener('click', function () {
+  api('/api/helper/setup', { method: 'POST', body: {} }).then(function (data) {
+    var body = '<div class="desc" style="margin-bottom:8px">在你的 VPS（比如 DD）上粘这一行，回车。装完不用管，以后机场拉不到时助手自动拉取送回面板，助手自己也会自动更新。重新生成命令会让旧助手失效。</div>'
+      + '<div class="link-row"><div class="link-text">' + esc(data.command) + '</div>'
+      + '<button class="btn btn-primary" type="button" id="helperCopy">复制</button></div>';
+    openSheet('VPS 拉取助手安装', body, function () { return loadState(); }, '完成');
+    document.getElementById('helperCopy').addEventListener('click', function () {
+      copyText(data.command, this);
+    });
+  }).catch(function (e) { alert(e.message); });
 });
 document.getElementById('passwordBtn').addEventListener('click', function () {
   var body = field('fCurrent', '当前密码', '', '', 'password')

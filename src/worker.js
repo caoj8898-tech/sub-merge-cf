@@ -1,4 +1,4 @@
-// sub-merge-cf v1.5.2 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.6.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.5.2';
+const VERSION = '1.6.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -604,8 +604,14 @@ async function buildState(env, origin) {
     clicks: r.clicks || 0,
     shortUrl: `${origin}/s/${r.code}`,
   }));
+  const helperLastSeen = Number(await configGet(env, 'helper_last_seen')) || 0;
   return {
     version: VERSION,
+    helper: {
+      configured: !!(await configGet(env, 'helper_secret_hash')),
+      online: helperLastSeen > 0 && Date.now() - helperLastSeen < 3 * 60 * 1000,
+      lastSeen: helperLastSeen,
+    },
     totals: {
       flow: aggregateFlow(rows),
       subscriptions: subs.length,
@@ -797,10 +803,79 @@ async function handleApi(request, env, url) {
     return json({ ok: true }, 200, { 'Set-Cookie': CLEAR_COOKIE });
   }
 
+  if (path === '/api/helper/poll' || path === '/api/helper/report') {
+    if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
+    const body = await readJson(request);
+    const stored = await configGet(env, 'helper_secret_hash');
+    if (!stored || !body.secret
+      || !constantTimeEqual(await sha256Hex(String(body.secret)), stored)) {
+      return json({ error: 'unauthorized' }, 401);
+    }
+    await configSet(env, 'helper_last_seen', String(Date.now()));
+    if (path === '/api/helper/poll') {
+      const rows = await listSources(env);
+      const jobs = [];
+      for (const row of rows) {
+        if (!row.enabled) continue;
+        const urls = row.kind === 'url'
+          ? [row.content]
+          : splitMixedContent(row.content || '').subscriptionUrls;
+        if (!urls.length) continue;
+        const failed = isFailed(row) || String(row.last_status || '').startsWith('partial');
+        const stale = !row.last_fetch_at || Date.now() - row.last_fetch_at > 6 * 3600 * 1000;
+        if (failed || stale) {
+          jobs.push({ sourceId: row.id, urls, userAgent: row.user_agent || '' });
+        }
+      }
+      return json({ jobs });
+    }
+    const row = await getSource(env, Number(body.sourceId));
+    if (!row) return json({ error: '来源不存在' }, 404);
+    const results = Array.isArray(body.results) ? body.results : [];
+    const contents = results.filter((r) => r && r.content).map((r) => r.content);
+    const errors = results.filter((r) => r && r.error).map((r) => r.error);
+    if (!contents.length) {
+      await env.DB.prepare('UPDATE sources SET last_status = ?, last_fetch_at = ? WHERE id = ?')
+        .bind('error: VPS助手也拉不到 ' + (errors[0] || ''), Date.now(), row.id).run();
+      return json({ ok: false });
+    }
+    let nodes;
+    let status = errors.length ? 'partial: 部分链接VPS助手也拉不到' : 'ok';
+    if (row.kind === 'text') {
+      const rest = splitMixedContent(row.content || '').restText;
+      const resolved = await resolveTextContent(rest + '\n' + contents.join('\n'), row.user_agent)
+        .catch(() => null);
+      if (resolved) {
+        nodes = resolved.nodes;
+        if (resolved.status !== 'ok') status = resolved.status;
+      }
+    }
+    if (!nodes) nodes = contents.flatMap((c) => parseAny(c).nodes || []);
+    const flowRaw = results.map((r) => r && r.flow).find(Boolean);
+    const flow = flowRaw ? parseFlowHeader(flowRaw) : null;
+    await env.DB.prepare(
+      `UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ?,
+         flow_info = CASE WHEN ? != '' THEN ? ELSE flow_info END WHERE id = ?`,
+    ).bind(
+      JSON.stringify(nodes), Date.now(), status, nodes.length,
+      flow ? JSON.stringify(flow) : '', flow ? JSON.stringify(flow) : '', row.id,
+    ).run();
+    return json({ ok: true, count: nodes.length });
+  }
+
   // Everything below needs a session.
   if (!(await hasSession(request, env))) {
     const setupNeeded = !(await configGet(env, 'password_hash')) && !env.ADMIN_PASSWORD;
     return json({ error: 'unauthorized', setupNeeded }, 401);
+  }
+
+  if (path === '/api/helper/setup') {
+    if (method !== 'POST') return json({ error: 'method not allowed' }, 405);
+    const secret = randomToken() + randomToken();
+    await configSet(env, 'helper_secret_hash', await sha256Hex(secret));
+    const command = 'curl -fsSL https://raw.githubusercontent.com/caoj8898-tech/sub-merge-cf/main/helper/install.sh'
+      + ' | sudo PANEL_URL=' + origin + ' HELPER_SECRET=' + secret + ' bash';
+    return json({ command });
   }
 
   if (path === '/api/state') {

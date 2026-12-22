@@ -710,6 +710,56 @@ test('per-source subscription link and QR', async () => {
   await call(`/api/sources/${created.id}`, { method: 'DELETE' });
 });
 
+
+test('VPS helper poll and report fills CF-blocked source', async () => {
+  let res = await call('/api/sources', {
+    method: 'POST',
+    json: { name: '机场来源', kind: 'url', content: 'https://airport.example.com/sub?token=x' },
+  });
+  const created = (await res.json()).source;
+
+  res = await call('/api/helper/setup', { method: 'POST', json: {} });
+  const { command } = await res.json();
+  const secret = command.match(/HELPER_SECRET=(\S+)/)[1];
+  assert.ok(command.includes('helper/install.sh'));
+
+  res = await worker.fetch(new Request('https://panel.example.com/api/helper/poll', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ secret: 'wrong' }),
+  }), env);
+  assert.equal(res.status, 401);
+
+  res = await worker.fetch(new Request('https://panel.example.com/api/helper/poll', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ secret }),
+  }), env);
+  const { jobs } = await res.json();
+  const job = jobs.find((j) => j.sourceId === created.id);
+  assert.ok(job && job.urls.length === 1);
+
+  res = await worker.fetch(new Request('https://panel.example.com/api/helper/report', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      secret, sourceId: created.id,
+      results: [{
+        url: job.urls[0],
+        content: 'trojan://pw@hk.example.com:443?sni=hk.example.com#助手节点',
+        flow: 'upload=1; download=2; total=100; expire=1893456000',
+      }],
+    }),
+  }), env);
+  const reported = await res.json();
+  assert.equal(reported.ok, true);
+  assert.equal(reported.count, 1);
+
+  res = await call('/api/state');
+  const state = await res.json();
+  const src = state.sources.find((x) => x.id === created.id);
+  assert.equal(src.lastCount, 1);
+  assert.equal(state.helper.online, true);
+  await call(`/api/sources/${created.id}`, { method: 'DELETE' });
+});
+
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);
