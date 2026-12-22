@@ -271,7 +271,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.4.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.4.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -459,7 +459,7 @@ function sourceRow(s) {
     meta += countText;
     if (s.hasSubscriptionLinks) meta += ' · 含订阅链接，自动刷新';
     if (s.lastStatus && s.lastStatus.indexOf('partial') === 0) {
-      meta += '<br><span class="err">部分订阅链接拉取失败，已保留其余节点</span>';
+      meta += '<br><span class="err">' + esc(s.lastStatus.replace(/^partial:\s*/, '')) + '</span>';
     } else if (s.lastStatus && s.lastStatus.indexOf('error') === 0) {
       meta += '<br><span class="err">订阅链接拉取失败（该来源暂不计入合并）</span>';
     }

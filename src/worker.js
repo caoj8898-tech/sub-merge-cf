@@ -1,4 +1,4 @@
-// sub-merge-cf v1.4.1 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.4.2 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.4.1';
+const VERSION = '1.4.2';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -469,38 +469,28 @@ function prefixedNodes(row) {
 // merge excludes it until a fetch succeeds again.
 async function fetchSource(env, row) {
   const now = Date.now();
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    let res;
+  const uaList = row.user_agent
+    ? [row.user_agent]
+    : [DEFAULT_UA, 'clash.meta', 'Shadowrocket/2.2.50', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'];
+  let lastError = null;
+  for (const ua of uaList) {
     try {
-      res = await fetch(row.content, {
-        headers: { 'User-Agent': row.user_agent || DEFAULT_UA, Accept: '*/*' },
-        redirect: 'follow',
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
+      const text = await fetchSubscriptionText(row.content, ua);
+      const { nodes } = parseAny(text);
+      if (!nodes || nodes.length === 0) throw new Error('没有解析到节点');
+      await env.DB.prepare(
+        'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ?, content_hash = ? WHERE id = ?',
+      ).bind(JSON.stringify(nodes), now, 'ok', nodes.length, await sha256Hex(text), row.id).run();
+      return true;
+    } catch (e) {
+      lastError = e;
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const declared = Number(res.headers.get('Content-Length') || 0);
-    if (declared > MAX_FETCH_BYTES) throw new Error('订阅内容过大（超过 4MB）');
-    const buf = await res.arrayBuffer();
-    if (buf.byteLength > MAX_FETCH_BYTES) throw new Error('订阅内容过大（超过 4MB）');
-    const text = new TextDecoder().decode(buf);
-    const { nodes } = parseAny(text);
-    if (!nodes || nodes.length === 0) throw new Error('没有解析到节点');
-    await env.DB.prepare(
-      'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ?, content_hash = ? WHERE id = ?',
-    ).bind(JSON.stringify(nodes), now, 'ok', nodes.length, await sha256Hex(text), row.id).run();
-    return true;
-  } catch (e) {
-    const msg = e && e.name === 'AbortError' ? '拉取超时（10 秒）' : (e && e.message) || '拉取失败';
-    await env.DB.prepare(
-      'UPDATE sources SET last_fetch_at = ?, last_status = ? WHERE id = ?',
-    ).bind(now, `error: ${String(msg).slice(0, 200)}`, row.id).run();
-    return false;
   }
+  const msg = (lastError && lastError.message) || '拉取失败';
+  await env.DB.prepare(
+    'UPDATE sources SET last_fetch_at = ?, last_status = ? WHERE id = ?',
+  ).bind(now, `error: ${String(msg).slice(0, 200)}`, row.id).run();
+  return false;
 }
 
 // Re-resolve a mixed text source (pasted nodes + subscription links).
@@ -660,27 +650,39 @@ async function resolveTextContent(content, userAgent) {
   }
   const failures = [];
   if (subscriptionUrls.length) {
-    const results = await Promise.allSettled(
-      subscriptionUrls.map((u) => fetchSubscriptionText(u, userAgent)),
-    );
-    results.forEach((r, i) => {
-      if (r.status === 'fulfilled') {
-        const parsed = parseAny(r.value).nodes || [];
-        if (parsed.length) nodes = nodes.concat(parsed);
-        else failures.push(subscriptionUrls[i]);
-      } else {
-        failures.push(subscriptionUrls[i]);
+    // Some airports reject certain clients or Cloudflare IPs by UA.
+    // Try a few well-known subscription UAs before giving up.
+    const uaList = userAgent
+      ? [userAgent]
+      : [DEFAULT_UA, 'clash.meta', 'Shadowrocket/2.2.50', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'];
+    const fetchOne = async (u) => {
+      let lastReason = '拉取失败';
+      for (const ua of uaList) {
+        try {
+          const text = await fetchSubscriptionText(u, ua);
+          const parsed = parseAny(text).nodes || [];
+          if (parsed.length) return parsed;
+          lastReason = '链接里没有解析到节点';
+        } catch (e) {
+          lastReason = (e && e.message) || '拉取失败';
+        }
       }
+      throw new Error(lastReason);
+    };
+    const results = await Promise.allSettled(subscriptionUrls.map(fetchOne));
+    results.forEach((r) => {
+      if (r.status === 'fulfilled') nodes = nodes.concat(r.value);
+      else failures.push((r.reason && r.reason.message) || '拉取失败');
     });
   }
   if (!nodes.length) {
     throw new HttpError(400, failures.length
-      ? '订阅链接拉取失败或里面没有节点，请检查链接'
+      ? `订阅链接拉取失败（${failures[0]}），请检查链接`
       : '没有解析到节点，请检查粘贴的内容（支持节点链接、订阅链接混粘、base64 订阅内容、Clash / sing-box / Surge / Quantumult X / Loon 配置）');
   }
   return {
     nodes,
-    status: failures.length ? `partial: ${failures.length} 个订阅链接拉取失败，已保留其余节点` : 'ok',
+    status: failures.length ? `partial: ${failures.length} 个订阅链接拉取失败（${failures[0]}），已保留其余节点` : 'ok',
   };
 }
 
