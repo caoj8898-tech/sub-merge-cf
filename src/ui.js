@@ -311,7 +311,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.6.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.6.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -546,6 +546,7 @@ function sourceRow(s) {
     + '<button class="edit" type="button" data-source-link="' + s.id + '">链接</button>'
     + '<button class="edit" type="button" data-browser-fetch="' + s.id + '">浏览器拉取</button>'
     + '<button class="edit" type="button" data-preview="' + s.id + '">预览</button>'
+    + '<button class="edit" type="button" data-rename="' + s.id + '">改名/过滤</button>'
     + '<button class="edit" type="button" data-edit="' + s.id + '">编辑</button>'
     + '<button class="del" type="button" data-del="' + s.id + '">删除</button>'
     + '</div>';
@@ -706,7 +707,7 @@ function openSourceSheet(kind, source) {
       + esc(source ? source.content : '') + '</textarea></div>'
       + field('fUa', 'User-Agent（可选，高级）', source && source.userAgent, '混粘了订阅链接时拉取用，留空用默认');
   }
-  body += '<div class="field"><label for="fRules">节点清理（用大白话写想去掉什么，可选）</label>'
+  body += '<div class="field" id="renameSection"><label for="fRules">节点改名 / 过滤（用大白话写，可选）</label>'
     + '<textarea id="fRules" style="min-height:80px" placeholder="例如：去掉开头的[机场A]，去掉结尾的数字，去掉所有emoji，排除剩余流量和官网">'
     + esc(source ? source.rules : '') + '</textarea>'
     + '<div class="preset-row">'
@@ -722,8 +723,8 @@ function openSourceSheet(kind, source) {
     + '</div></div>'
     + '<div class="field"><label>高级选项（正则）</label>'
     + '<div class="check-row" id="advancedToggle"><div class="info"><div class="name">正则过滤和重命名</div>'
-    + '<div class="meta">懂正则再用，平时不用碰。点开填写</div></div><span class="chev" id="advancedChev">›</span></div>'
-    + '<div id="advancedBody" class="hidden" style="margin-top:12px">'
+    + '<div class="meta">排除正则、只保留正则、重命名规则都在下面</div></div><span class="chev" id="advancedChev">⌄</span></div>'
+    + '<div id="advancedBody" style="margin-top:12px">'
     + field('fExcludeRegex', '排除正则', source && source.excludeRegex, '节点名匹配上就去掉，例如 过期|续费')
     + field('fIncludeRegex', '只保留正则', source && source.includeRegex, '只留匹配上的，例如 香港|日本')
     + '<div class="field"><label for="fRenameRules">重命名规则（一行一条）</label>'
@@ -747,7 +748,7 @@ function openSourceSheet(kind, source) {
     if (source) return api('/api/sources/' + source.id, { method: 'PUT', body: payload });
     return api('/api/sources', { method: 'POST', body: payload });
   });
-  var advancedOpen = !!(source && (source.excludeRegex || source.includeRegex || source.renameRules));
+  var advancedOpen = true;
   function applyAdvanced() {
     document.getElementById('advancedBody').classList.toggle('hidden', !advancedOpen);
     document.getElementById('advancedChev').textContent = advancedOpen ? '⌄' : '›';
@@ -1047,6 +1048,18 @@ document.getElementById('mainView').addEventListener('click', function (e) {
   if (previewId) {
     var ps = state.sources.filter(function (x) { return String(x.id) === previewId; })[0];
     if (ps) openPreviewSheet(ps);
+    return;
+  }
+  var renameId = t.getAttribute('data-rename');
+  if (renameId) {
+    var rs = state.sources.filter(function (x) { return String(x.id) === renameId; })[0];
+    if (rs) {
+      openSourceSheet(rs.kind, rs);
+      setTimeout(function () {
+        var el = document.getElementById('renameSection');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 350);
+    }
     return;
   }
   var editId = t.getAttribute('data-edit');
