@@ -1,4 +1,4 @@
-// sub-merge-cf v1.5.1 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.5.2 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.5.1';
+const VERSION = '1.5.2';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -60,7 +60,8 @@ const SCHEMA = [
     exclude_regex TEXT DEFAULT '',
     include_regex TEXT DEFAULT '',
     rename_rules TEXT DEFAULT '',
-    flow_info TEXT DEFAULT ''
+    flow_info TEXT DEFAULT '',
+    token TEXT DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,7 +102,15 @@ function ensureSchema(env) {
         include_regex: "TEXT DEFAULT ''",
         rename_rules: "TEXT DEFAULT ''",
         flow_info: "TEXT DEFAULT ''",
+        token: "TEXT DEFAULT ''",
       });
+      const missing = await env.DB.prepare(
+        "SELECT id FROM sources WHERE token IS NULL OR token = ''",
+      ).all();
+      for (const row of missing.results || []) {
+        await env.DB.prepare('UPDATE sources SET token = ? WHERE id = ?')
+          .bind(randomToken(), row.id).run();
+      }
       await addMissingColumns(env, 'subscriptions', {
         dedupe: "TEXT DEFAULT 'connection'",
         sort_nodes: "TEXT DEFAULT 'original'",
@@ -405,7 +414,7 @@ function recordLoginFailure(ip) {
 
 /* ---------------- sources ---------------- */
 
-function sourceToApi(row) {
+function sourceToApi(row, origin) {
   return {
     id: row.id,
     name: row.name,
@@ -424,6 +433,7 @@ function sourceToApi(row) {
     renameRules: row.rename_rules || '',
     displayCount: processedNodes(row).length,
     flow: parseFlowInfo(row.flow_info),
+    links: origin && row.token ? linksFor(origin, row.token) : null,
     hasSubscriptionLinks: hasSubscriptionLinks(row),
     hasRules: hasCleanupRules(row.rules, {
       excludeRegex: row.exclude_regex,
@@ -603,7 +613,7 @@ async function buildState(env, origin) {
       textSources: rows.filter((r) => r.kind === 'text').length,
     },
     subscriptions,
-    sources: rows.map(sourceToApi),
+    sources: rows.map((r) => sourceToApi(r, origin)),
     shortLinks,
   };
 }
@@ -812,6 +822,18 @@ async function handleApi(request, env, url) {
     });
   }
 
+  if (path === '/api/qr-source') {
+    if (method !== 'GET') return json({ error: 'method not allowed' }, 405);
+    const id = Number(url.searchParams.get('id'));
+    const row = Number.isInteger(id) && id > 0 ? await getSource(env, id) : null;
+    if (!row || !row.token) return json({ error: '来源不存在' }, 404);
+    const svg = qrSvg(linksFor(origin, row.token).generic, 132)
+      || '<svg width="132" height="132" viewBox="0 0 132 132" xmlns="http://www.w3.org/2000/svg"><rect width="132" height="132" fill="white"/><text x="66" y="70" font-size="13" text-anchor="middle" fill="#8e8e93">链接过长</text></svg>';
+    return new Response(svg, {
+      headers: { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'no-store' },
+    });
+  }
+
   if (path === '/api/subscriptions' && method === 'POST') {
     const body = await readJson(request);
     const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -1010,14 +1032,14 @@ async function handleApi(request, env, url) {
     const inserted = await env.DB.prepare(
       `INSERT INTO sources (name, kind, content, prefix, user_agent, enabled, sort, created_at,
         last_fetch_at, last_status, last_count, parsed_nodes, content_hash,
-        rules, exclude_regex, include_regex, rename_rules, flow_info)
-       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
+        rules, exclude_regex, include_regex, rename_rules, flow_info, token)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)`,
     ).bind(
       name, kind, content, prefix, userAgent, (maxRow ? maxRow.m : 0) + 1, now,
       kind === 'text' ? now : null, kind === 'text' ? parsedStatus : null,
       parsed.length, JSON.stringify(parsed),
       cleanup.rules, cleanup.excludeRegex, cleanup.includeRegex, cleanup.renameRules,
-      parsedFlow ? JSON.stringify(parsedFlow) : '',
+      parsedFlow ? JSON.stringify(parsedFlow) : '', randomToken(),
     ).run();
     let id = inserted.meta && inserted.meta.last_row_id;
     if (!id) {
@@ -1037,7 +1059,7 @@ async function handleApi(request, env, url) {
       await fetchSource(env, row);
       row = await getSource(env, id);
     }
-    return json({ source: sourceToApi(row) }, 201);
+    return json({ source: sourceToApi(row, origin) }, 201);
   }
 
   const sourceMatch = path.match(/^\/api\/sources\/(\d+)$/);
@@ -1107,7 +1129,7 @@ async function handleApi(request, env, url) {
     } else if (row.kind === 'url' && (contentChanged || uaChanged)) {
       await fetchSource(env, await getSource(env, id));
     }
-    return json({ source: sourceToApi(await getSource(env, id)) });
+    return json({ source: sourceToApi(await getSource(env, id), origin) });
   }
 
   const browserFetchMatch = path.match(/^\/api\/sources\/(\d+)\/browser-fetch$/);
@@ -1138,7 +1160,7 @@ async function handleApi(request, env, url) {
     await env.DB.prepare(
       'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ? WHERE id = ?',
     ).bind(JSON.stringify(nodes), Date.now(), status, nodes.length, row.id).run();
-    return json({ source: sourceToApi(await getSource(env, row.id)) });
+    return json({ source: sourceToApi(await getSource(env, row.id), origin) });
   }
 
   const previewMatch = path.match(/^\/api\/sources\/(\d+)\/nodes$/);
@@ -1220,8 +1242,15 @@ async function handleOutput(request, env, url) {
   }
   const sub = await env.DB.prepare('SELECT * FROM subscriptions WHERE token = ?')
     .bind(parts[0]).first();
-  if (!sub || !constantTimeEqual(parts[0], sub.token)) return null;
-  if (!sub.enabled) return null;
+  let sourceRow = null;
+  if (!sub) {
+    sourceRow = await env.DB.prepare('SELECT * FROM sources WHERE token = ?')
+      .bind(parts[0]).first();
+    if (!sourceRow || !constantTimeEqual(parts[0], sourceRow.token)) return null;
+    if (!sourceRow.enabled) return null;
+  } else if (!constantTimeEqual(parts[0], sub.token) || !sub.enabled) {
+    return null;
+  }
 
   let format = PATH_FORMATS[parts[1]];
   const target = url.searchParams.get('target');
@@ -1232,8 +1261,10 @@ async function handleOutput(request, env, url) {
     format = target;
   }
   const spec = FORMATS[format];
-  const remark = remarkOf(sub);
-  const nodes = await mergedNodes(env, await subscriptionSourceIds(env, sub.id), sub.dedupe, sub.sort_nodes);
+  const remark = sourceRow ? (sourceRow.name || PROFILE_TITLE) : remarkOf(sub);
+  const nodes = sourceRow
+    ? await mergedNodes(env, [sourceRow.id], 'connection', 'original')
+    : await mergedNodes(env, await subscriptionSourceIds(env, sub.id), sub.dedupe, sub.sort_nodes);
   const body = spec.produce(nodes, remark);
   return new Response(request.method === 'HEAD' ? null : body, {
     headers: {

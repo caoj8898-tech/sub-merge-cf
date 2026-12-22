@@ -685,6 +685,31 @@ test('flow info from subscription-userinfo header + node preview', async () => {
   }
 });
 
+
+test('per-source subscription link and QR', async () => {
+  let res = await call('/api/sources', {
+    method: 'POST',
+    json: {
+      name: '单独来源', kind: 'text',
+      content: 'trojan://solo@node.example.com:443?sni=node.example.com#单独节点',
+    },
+  });
+  assert.equal(res.status, 201);
+  const created = (await res.json()).source;
+  assert.ok(created.links.generic.endsWith('/sub'));
+
+  const out = await worker.fetch(new Request(created.links.generic), env);
+  assert.equal(out.status, 200);
+  const body = Buffer.from(await out.text(), 'base64').toString('utf8');
+  assert.ok(decodeURIComponent(body).includes('单独节点'));
+  assert.ok(out.headers.get('profile-title'));
+
+  res = await call(`/api/qr-source?id=${created.id}`);
+  assert.equal(res.status, 200);
+  assert.ok((await res.text()).includes('<svg'));
+  await call(`/api/sources/${created.id}`, { method: 'DELETE' });
+});
+
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);

@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS sources (
   exclude_regex TEXT DEFAULT '',
   include_regex TEXT DEFAULT '',
   rename_rules TEXT DEFAULT '',
-  flow_info TEXT DEFAULT ''
+  flow_info TEXT DEFAULT '',
+  token TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS subscriptions (

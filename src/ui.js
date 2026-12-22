@@ -304,7 +304,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.5.1</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v1.5.2</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -528,6 +528,7 @@ function sourceRow(s) {
     + '<div class="info"><div class="name"><span class="dot ' + dotCls + '"></span>' + esc(s.name) + prefix + '</div>'
     + '<div class="meta">' + meta + '</div>' + flowHtml(s.flow) + '</div>'
     + '<label class="switch"><input type="checkbox" data-toggle="' + s.id + '"' + (s.enabled ? ' checked' : '') + '><span class="track"></span><span class="knob"></span></label>'
+    + '<button class="edit" type="button" data-source-link="' + s.id + '">链接</button>'
     + '<button class="edit" type="button" data-browser-fetch="' + s.id + '">浏览器拉取</button>'
     + '<button class="edit" type="button" data-preview="' + s.id + '">预览</button>'
     + '<button class="edit" type="button" data-edit="' + s.id + '">编辑</button>'
@@ -918,6 +919,20 @@ function browserFetchSource(source, btn) {
     btn.textContent = '浏览器拉取';
   });
 }
+function openSourceLinkSheet(source) {
+  var body = '<div class="link-row"><div class="link-text">' + esc(source.links.generic) + '</div>'
+    + '<button class="btn btn-primary" type="button" data-copy="' + esc(source.links.generic) + '">复制</button></div>'
+    + '<div class="qr-area"><div class="qr-box"><img src="/api/qr-source?id=' + source.id + '&t=' + Date.now()
+    + '" alt="来源二维码" width="132" height="132"></div>'
+    + '<div class="qr-note">这是「' + esc(source.name) + '」单独的订阅链接，只含这个来源的节点，备注名就是来源名。Shadowrocket（小火箭）/ Karing / v2rayN 扫码或粘贴导入。</div></div>'
+    + '<div class="chips">' + FORMATS.map(function (f) {
+        return '<button class="chip" type="button" data-copy="' + esc(source.links[f[0]] || '') + '">复制 ' + esc(f[1].split('（')[0]) + '</button>';
+      }).join('') + '</div>';
+  openSheet(source.name + ' · 单独订阅', body, function () { return Promise.resolve(); }, '完成');
+  document.querySelectorAll('#sheetRoot [data-copy]').forEach(function (btn) {
+    btn.addEventListener('click', function () { copyText(btn.getAttribute('data-copy'), btn); });
+  });
+}
 function openPreviewSheet(source) {
   api('/api/sources/' + source.id + '/nodes').then(function (data) {
     var tab = 'kept';
@@ -994,6 +1009,12 @@ document.getElementById('mainView').addEventListener('click', function (e) {
         .then(loadState)
         .catch(function (err) { alert(err.message); });
     }
+    return;
+  }
+  var sourceLinkId = t.getAttribute('data-source-link');
+  if (sourceLinkId) {
+    var ls = state.sources.filter(function (x) { return String(x.id) === sourceLinkId; })[0];
+    if (ls && ls.links) openSourceLinkSheet(ls);
     return;
   }
   var browserFetchId = t.getAttribute('data-browser-fetch');
