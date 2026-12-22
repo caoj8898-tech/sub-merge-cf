@@ -1,4 +1,4 @@
-// sub-merge-cf v1.6.3 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v1.6.4 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.6.3';
+const VERSION = '1.6.4';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -522,9 +522,12 @@ async function fetchSource(env, row) {
     return true;
   } catch (e) {
     const msg = (e && e.message) || '拉取失败';
+    const keep = storedNodes(row).length > 0;
     await env.DB.prepare(
       'UPDATE sources SET last_fetch_at = ?, last_status = ? WHERE id = ?',
-    ).bind(now, `error: ${String(msg).slice(0, 200)}`, row.id).run();
+    ).bind(now, keep
+      ? `partial: CF拉不到（${String(msg).slice(0, 80)}），已保留上次节点，等VPS助手更新`
+      : `error: ${String(msg).slice(0, 200)}`, row.id).run();
     return false;
   }
 }
@@ -534,6 +537,15 @@ async function refreshMixedSource(env, row) {
   const now = Date.now();
   try {
     const { nodes, status, flow } = await resolveTextContent(row.content, row.user_agent);
+    const old = storedNodes(row);
+    if (status !== 'ok' && old.length > nodes.length) {
+      // CF could not fetch the airport part; keep the fuller node set the
+      // VPS helper delivered instead of overwriting it with the remainder.
+      await env.DB.prepare(
+        'UPDATE sources SET last_fetch_at = ?, last_status = ? WHERE id = ?',
+      ).bind(now, 'partial: CF拉不到机场部分，已保留VPS助手拉到的节点', row.id).run();
+      return false;
+    }
     await env.DB.prepare(
       'UPDATE sources SET parsed_nodes = ?, last_fetch_at = ?, last_status = ?, last_count = ?, flow_info = ? WHERE id = ?',
     ).bind(JSON.stringify(nodes), now, status, nodes.length,
@@ -541,9 +553,12 @@ async function refreshMixedSource(env, row) {
     return true;
   } catch (e) {
     const msg = (e && e.message) || '拉取失败';
+    const keep = storedNodes(row).length > 0;
     await env.DB.prepare(
       'UPDATE sources SET last_fetch_at = ?, last_status = ? WHERE id = ?',
-    ).bind(now, `error: ${String(msg).slice(0, 200)}`, row.id).run();
+    ).bind(now, keep
+      ? `partial: CF拉不到（${String(msg).slice(0, 80)}），已保留上次节点，等VPS助手更新`
+      : `error: ${String(msg).slice(0, 200)}`, row.id).run();
     return false;
   }
 }
