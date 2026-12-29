@@ -1,4 +1,4 @@
-// sub-merge-cf v2.2.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v2.3.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -97,7 +97,10 @@ const SCHEMA = [
     created_at INTEGER,
     limit_bytes INTEGER DEFAULT 0,
     used_bytes INTEGER DEFAULT 0,
-    hits INTEGER DEFAULT 0
+    hits INTEGER DEFAULT 0,
+    monthly_limit_bytes INTEGER DEFAULT 0,
+    month_used_bytes INTEGER DEFAULT 0,
+    month_key TEXT DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS short_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,6 +139,9 @@ function ensureSchema(env) {
         limit_bytes: 'INTEGER DEFAULT 0',
         used_bytes: 'INTEGER DEFAULT 0',
         hits: 'INTEGER DEFAULT 0',
+        monthly_limit_bytes: 'INTEGER DEFAULT 0',
+        month_used_bytes: 'INTEGER DEFAULT 0',
+        month_key: "TEXT DEFAULT ''",
       });
       await addMissingColumns(env, 'subscriptions', {
         dedupe: "TEXT DEFAULT 'connection'",
@@ -506,6 +512,19 @@ const REGION_FLAGS = [
   [/加拿大|CA|Canada/i, '🇨🇦'], [/澳大利亚|悉尼|AU|Australia/i, '🇦🇺'],
   [/印度|IN|India/i, '🇮🇳'], [/荷兰|NL|Netherlands/i, '🇳🇱'],
 ];
+function bjMonthKey(ts) {
+  const d = new Date((ts || Date.now()) + 8 * 3600 * 1000);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0');
+}
+function shareMonthUsed(sh) {
+  return sh.month_key === bjMonthKey() ? (sh.month_used_bytes || 0) : 0;
+}
+function shareStopped(sh) {
+  if (sh.expires_at && sh.expires_at < Date.now()) return true;
+  if (sh.limit_bytes > 0 && (sh.used_bytes || 0) >= sh.limit_bytes) return true;
+  if (sh.monthly_limit_bytes > 0 && shareMonthUsed(sh) >= sh.monthly_limit_bytes) return true;
+  return false;
+}
 function sourceOptions(row) {
   try { return JSON.parse(row.options || '{}') || {}; } catch { return {}; }
 }
@@ -692,9 +711,9 @@ async function buildState(env, origin) {
     shares: shareRows.map((sh) => ({
       id: sh.id, kind: sh.kind, targetId: sh.target_id,
       expiresAt: sh.expires_at, createdAt: sh.created_at,
-      expired: (sh.expires_at && sh.expires_at < Date.now())
-        || (sh.limit_bytes > 0 && (sh.used_bytes || 0) >= sh.limit_bytes),
+      expired: shareStopped(sh),
       limitBytes: sh.limit_bytes || 0, usedBytes: sh.used_bytes || 0, hits: sh.hits || 0,
+      monthlyLimitBytes: sh.monthly_limit_bytes || 0, monthUsedBytes: shareMonthUsed(sh),
       url: origin + '/share/' + sh.token + '/sub',
     })),
     gist: {
@@ -1068,14 +1087,16 @@ async function handleApi(request, env, url) {
     const body = await readJson(request);
     const kind = body.kind === 'source' ? 'source' : 'subscription';
     const targetId = Number(body.targetId);
-    const days = Math.max(1, Math.min(365, Number(body.days) || 7));
+    const days = Math.max(0, Math.min(3650, Number(body.days) || 0));
     const limitBytes = Math.max(0, Math.floor((Number(body.limitGB) || 0) * 1024 * 1024 * 1024));
+    const monthlyLimitBytes = Math.max(0, Math.floor((Number(body.monthlyLimitGB) || 0) * 1024 * 1024 * 1024));
     const exists = kind === 'source' ? await getSource(env, targetId) : await getSubscription(env, targetId);
     if (!exists) throw new HttpError(400, '要分享的订阅不存在');
     const token = randomToken();
     await env.DB.prepare(
-      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits) VALUES (?, ?, ?, ?, ?, ?, 0, 0)',
-    ).bind(token, kind, targetId, Date.now() + days * 86400000, Date.now(), limitBytes).run();
+      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits, monthly_limit_bytes, month_used_bytes, month_key) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?)',
+    ).bind(token, kind, targetId, days > 0 ? Date.now() + days * 86400000 : 0, Date.now(),
+      limitBytes, monthlyLimitBytes, bjMonthKey()).run();
     return json({ ok: true, url: origin + '/share/' + token + '/sub' }, 201);
   }
   const shareMatch = path.match(/^\/api\/shares\/(\d+)$/);
@@ -1092,12 +1113,17 @@ async function handleApi(request, env, url) {
       ? Math.max(0, Math.floor((Number(body.limitGB) || 0) * 1024 * 1024 * 1024))
       : (row.limit_bytes || 0);
     const usedBytes = body.resetUsed ? 0 : (row.used_bytes || 0);
+    const monthlyLimitBytes = body.monthlyLimitGB !== undefined
+      ? Math.max(0, Math.floor((Number(body.monthlyLimitGB) || 0) * 1024 * 1024 * 1024))
+      : (row.monthly_limit_bytes || 0);
+    const monthUsedBytes = body.resetUsed ? 0 : shareMonthUsed(row);
     const expiresAt = body.days !== undefined
-      ? Date.now() + Math.max(1, Math.min(365, Number(body.days) || 7)) * 86400000
+      ? (Number(body.days) > 0
+        ? Date.now() + Math.min(3650, Number(body.days)) * 86400000 : 0)
       : row.expires_at;
     await env.DB.prepare(
-      'UPDATE shares SET limit_bytes = ?, used_bytes = ?, expires_at = ? WHERE id = ?',
-    ).bind(limitBytes, usedBytes, expiresAt, row.id).run();
+      'UPDATE shares SET limit_bytes = ?, used_bytes = ?, expires_at = ?, monthly_limit_bytes = ?, month_used_bytes = ?, month_key = ? WHERE id = ?',
+    ).bind(limitBytes, usedBytes, expiresAt, monthlyLimitBytes, monthUsedBytes, bjMonthKey(), row.id).run();
     return json({ ok: true });
   }
   if (path === '/api/gist/config' && method === 'POST') {
@@ -1726,9 +1752,7 @@ export default {
       if (sharePub && (request.method === 'GET' || request.method === 'HEAD')) {
         const sh = await env.DB.prepare('SELECT * FROM shares WHERE token = ?')
           .bind(sharePub[1]).first();
-        if (!sh || !constantTimeEqual(sharePub[1], sh.token)
-          || (sh.expires_at && sh.expires_at < Date.now())
-          || (sh.limit_bytes > 0 && (sh.used_bytes || 0) >= sh.limit_bytes)) {
+        if (!sh || !constantTimeEqual(sharePub[1], sh.token) || shareStopped(sh)) {
           return new Response('分享链接已过期、流量用尽或不存在', {
             status: 410, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           });
@@ -1744,8 +1768,9 @@ export default {
           const text = await out.clone().text();
           const bytes = new TextEncoder().encode(text).length;
           await env.DB.prepare(
-            'UPDATE shares SET used_bytes = ?, hits = ? WHERE id = ?',
-          ).bind((sh.used_bytes || 0) + bytes, (sh.hits || 0) + 1, sh.id).run();
+            'UPDATE shares SET used_bytes = ?, hits = ?, month_used_bytes = ?, month_key = ? WHERE id = ?',
+          ).bind((sh.used_bytes || 0) + bytes, (sh.hits || 0) + 1,
+            shareMonthUsed(sh) + bytes, bjMonthKey(), sh.id).run();
         }
         if (out) return out;
         return new Response('not found', { status: 404 });
