@@ -1,4 +1,4 @@
-// sub-merge-cf v2.4.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v2.5.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -101,7 +101,8 @@ const SCHEMA = [
     monthly_limit_bytes INTEGER DEFAULT 0,
     month_used_bytes INTEGER DEFAULT 0,
     month_key TEXT DEFAULT '',
-    reset_day INTEGER DEFAULT 1
+    reset_day INTEGER DEFAULT 1,
+    node_filter TEXT DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS short_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,6 +145,7 @@ function ensureSchema(env) {
         month_used_bytes: 'INTEGER DEFAULT 0',
         month_key: "TEXT DEFAULT ''",
         reset_day: 'INTEGER DEFAULT 1',
+        node_filter: "TEXT DEFAULT ''",
       });
       await addMissingColumns(env, 'subscriptions', {
         dedupe: "TEXT DEFAULT 'connection'",
@@ -736,7 +738,7 @@ async function buildState(env, origin) {
       expired: shareStopped(sh),
       limitBytes: sh.limit_bytes || 0, usedBytes: sh.used_bytes || 0, hits: sh.hits || 0,
       monthlyLimitBytes: sh.monthly_limit_bytes || 0, monthUsedBytes: shareMonthUsed(sh),
-      resetDay: sh.reset_day || 1,
+      resetDay: sh.reset_day || 1, nodeFilter: sh.node_filter || '',
       url: origin + '/share/' + sh.token + '/sub',
     })),
     gist: {
@@ -765,11 +767,11 @@ async function buildState(env, origin) {
 // Merge for output: refetch stale (>5 min / never) enabled url sources in
 // parallel, exclude sources whose latest fetch failed, apply prefixes, dedupe.
 // Only sources selected by this subscription count.
-async function mergedNodes(env, sourceIds, dedupeMode, sortMode) {
+async function mergedNodes(env, sourceIds, dedupeMode, sortMode, allowDisabled) {
   const selected = new Set(sourceIds || []);
   let rows = await listSources(env);
   const now = Date.now();
-  const stale = rows.filter((r) => selected.has(r.id) && r.enabled && needsRefresh(r)
+  const stale = rows.filter((r) => selected.has(r.id) && (r.enabled || allowDisabled) && needsRefresh(r)
     && (!r.last_fetch_at || now - r.last_fetch_at > STALE_MS));
   if (stale.length) {
     await Promise.allSettled(stale.map((r) => refreshSource(env, r)));
@@ -777,7 +779,7 @@ async function mergedNodes(env, sourceIds, dedupeMode, sortMode) {
   }
   let merged = [];
   for (const row of rows) {
-    if (selected.has(row.id) && row.enabled && !isFailed(row)) {
+    if (selected.has(row.id) && (row.enabled || allowDisabled) && !isFailed(row)) {
       merged = merged.concat(prefixedNodes(row));
     }
   }
@@ -1118,9 +1120,10 @@ async function handleApi(request, env, url) {
     if (!exists) throw new HttpError(400, '要分享的订阅不存在');
     const token = randomToken();
     await env.DB.prepare(
-      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits, monthly_limit_bytes, month_used_bytes, month_key, reset_day) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?)',
+      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits, monthly_limit_bytes, month_used_bytes, month_key, reset_day, node_filter) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)',
     ).bind(token, kind, targetId, expiresAt, Date.now(),
-      limitBytes, monthlyLimitBytes, bjMonthKey(Date.now(), resetDay), resetDay).run();
+      limitBytes, monthlyLimitBytes, bjMonthKey(Date.now(), resetDay), resetDay,
+      String(body.nodeFilter || '').slice(0, 200)).run();
     return json({ ok: true, url: origin + '/share/' + token + '/sub' }, 201);
   }
   const shareMatch = path.match(/^\/api\/shares\/(\d+)$/);
@@ -1147,9 +1150,11 @@ async function handleApi(request, env, url) {
       ? Math.max(1, Math.min(28, Number(body.resetDay) || 1))
       : (row.reset_day || 1);
     await env.DB.prepare(
-      'UPDATE shares SET limit_bytes = ?, used_bytes = ?, expires_at = ?, monthly_limit_bytes = ?, month_used_bytes = ?, month_key = ?, reset_day = ? WHERE id = ?',
+      'UPDATE shares SET limit_bytes = ?, used_bytes = ?, expires_at = ?, monthly_limit_bytes = ?, month_used_bytes = ?, month_key = ?, reset_day = ?, node_filter = ? WHERE id = ?',
     ).bind(limitBytes, usedBytes, expiresAt, monthlyLimitBytes, monthUsedBytes,
-      bjMonthKey(Date.now(), resetDay), resetDay, row.id).run();
+      bjMonthKey(Date.now(), resetDay), resetDay,
+      body.nodeFilter !== undefined ? String(body.nodeFilter || '').slice(0, 200) : (row.node_filter || ''),
+      row.id).run();
     return json({ ok: true });
   }
   if (path === '/api/gist/config' && method === 'POST') {
@@ -1638,7 +1643,8 @@ const PATH_FORMATS = {
   loon: 'loon',
 };
 
-async function handleOutput(request, env, url) {
+async function handleOutput(request, env, url, opts) {
+  opts = opts || {};
   const parts = url.pathname.split('/').filter(Boolean);
   if (parts.length !== 2 || !(parts[1] in PATH_FORMATS)) return null;
   if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -1651,8 +1657,8 @@ async function handleOutput(request, env, url) {
     sourceRow = await env.DB.prepare('SELECT * FROM sources WHERE token = ?')
       .bind(parts[0]).first();
     if (!sourceRow || !constantTimeEqual(parts[0], sourceRow.token)) return null;
-    if (!sourceRow.enabled) return null;
-  } else if (!constantTimeEqual(parts[0], sub.token) || !sub.enabled) {
+    if (!sourceRow.enabled && !opts.allowDisabled) return null;
+  } else if (!constantTimeEqual(parts[0], sub.token) || (!sub.enabled && !opts.allowDisabled)) {
     return null;
   }
 
@@ -1666,9 +1672,17 @@ async function handleOutput(request, env, url) {
   }
   const spec = FORMATS[format];
   const remark = sourceRow ? (sourceRow.name || PROFILE_TITLE) : remarkOf(sub);
-  const nodes = sourceRow
-    ? await mergedNodes(env, [sourceRow.id], 'connection', 'original')
-    : await mergedNodes(env, await subscriptionSourceIds(env, sub.id), sub.dedupe, sub.sort_nodes);
+  let nodes = sourceRow
+    ? await mergedNodes(env, [sourceRow.id], 'connection', 'original', opts.allowDisabled)
+    : await mergedNodes(env, await subscriptionSourceIds(env, sub.id), sub.dedupe, sub.sort_nodes, opts.allowDisabled);
+  if (opts.nodeFilter) {
+    const keys = String(opts.nodeFilter).split(/[,，\s]+/).filter(Boolean)
+      .map((k) => k.toLowerCase());
+    if (keys.length) {
+      nodes = nodes.filter((n) => keys.some(
+        (k) => String(n.name || '').toLowerCase().includes(k)));
+    }
+  }
   const body = spec.produce(nodes, remark);
   return new Response(request.method === 'HEAD' ? null : body, {
     headers: {
@@ -1786,10 +1800,11 @@ export default {
         const target = sh.kind === 'source'
           ? await getSource(env, sh.target_id)
           : await getSubscription(env, sh.target_id);
-        if (!target || !target.enabled) return new Response('not found', { status: 404 });
+        if (!target) return new Response('not found', { status: 404 });
         const inner = new URL(url.origin + '/' + target.token + '/' + sharePub[2]);
         inner.search = url.search;
-        const out = await handleOutput(request, env, inner);
+        const out = await handleOutput(request, env, inner,
+          { allowDisabled: true, nodeFilter: sh.node_filter || '' });
         if (out && request.method === 'GET') {
           const text = await out.clone().text();
           const bytes = new TextEncoder().encode(text).length;

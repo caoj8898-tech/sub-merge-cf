@@ -423,7 +423,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v2.4.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v2.5.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -880,7 +880,8 @@ function shareRow(sh) {
         + '（每月 ' + (sh.resetDay || 1) + ' 号重置）'
       : '');
   var pct = sh.limitBytes > 0 ? Math.min(100, Math.round(sh.usedBytes / sh.limitBytes * 100)) : 0;
-  return '<div class="row"><div class="info"><div class="name">' + esc(target || '已删除') + '</div>'
+  return '<div class="row"><div class="info"><div class="name">' + esc(target || '已删除')
+    + (sh.nodeFilter ? ' · 只含「' + esc(sh.nodeFilter) + '」节点' : '') + '</div>'
     + '<div class="meta">' + (sh.expired ? '<span class="err">已停用（到期或流量用尽）</span>'
       : (sh.expiresAt ? '到期 ' + bjDateTime(sh.expiresAt) : '不设到期日'))
     + ' · 打开 ' + sh.hits + ' 次<br>' + usage + '<br>' + esc(sh.url) + '</div>'
@@ -904,10 +905,10 @@ function openFileSheet(file) {
 }
 document.getElementById('addFileBtn').addEventListener('click', function () { openFileSheet(null); });
 document.getElementById('addShareBtn').addEventListener('click', function () {
-  var targets = state.subscriptions.filter(function (x) { return x.enabled; })
-    .map(function (x) { return { kind: 'subscription', id: x.id, label: '组合：' + x.name }; })
-    .concat(state.sources.filter(function (x) { return x.enabled; })
-      .map(function (x) { return { kind: 'source', id: x.id, label: '单条：' + x.name }; }));
+  var targets = state.subscriptions
+    .map(function (x) { return { kind: 'subscription', id: x.id, label: '组合：' + x.name + (x.enabled ? '' : '（已停用）') }; })
+    .concat(state.sources
+      .map(function (x) { return { kind: 'source', id: x.id, label: '单条：' + x.name + (x.enabled ? '' : '（已停用）') }; }));
   if (!targets.length) { alert('没有可分享的订阅'); return; }
   var selected = 0;
   var body = '<div class="field"><label>分享哪条</label>'
@@ -915,7 +916,8 @@ document.getElementById('addShareBtn').addEventListener('click', function () {
         return '<div class="check-row" data-share-target="' + i + '"><div class="info"><div class="name">'
           + esc(t.label) + '</div></div><span class="check' + (i === 0 ? '' : ' none') + '">✓</span></div>';
       }).join('')
-    + '</div>' + field('fShareLimit', '总流量上限 GB（0 = 不限）', '0', '用完自动停')
+    + '</div>' + field('fShareNodeFilter', '只分享含这些字的节点（不填 = 全部）', '', '例如填 香港 或 HK,JP，多个用逗号隔开')
+    + field('fShareLimit', '总流量上限 GB（0 = 不限）', '0', '用完自动停')
     + field('fShareMonthly', '月流量上限 GB（0 = 不限）', '0', '每月用尽就停，下个周期从零开始计')
     + field('fShareResetDay', '月流量重置日（每月几号，1-28）', '1', '例如填 15，就是每月 15 号重新开始计')
     + '<div class="field"><label>到期日（不填 = 不设到期）</label>'
@@ -927,7 +929,7 @@ document.getElementById('addShareBtn').addEventListener('click', function () {
       }).join('') + '</div></div>';
   openSheet('新建限时分享', body, function () {
     var t = targets[selected];
-    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, expiresDate: val('fShareExpiry'), resetDay: Number(val('fShareResetDay')) || 1, limitGB: Number(val('fShareLimit')) || 0, monthlyLimitGB: Number(val('fShareMonthly')) || 0 } })
+    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, expiresDate: val('fShareExpiry'), resetDay: Number(val('fShareResetDay')) || 1, limitGB: Number(val('fShareLimit')) || 0, monthlyLimitGB: Number(val('fShareMonthly')) || 0, nodeFilter: val('fShareNodeFilter') } })
       .then(function (data) { alert('分享链接：' + data.url); return loadState(); });
   }, '生成');
   document.querySelectorAll('[data-share-target]').forEach(function (el) {
@@ -1469,7 +1471,8 @@ document.getElementById('mainView').addEventListener('click', function (e) {
     if (sh) {
       var limitGB = sh.limitBytes > 0 ? String(Math.round(sh.limitBytes / 1073741824 * 100) / 100) : '0';
       var monthlyGB = sh.monthlyLimitBytes > 0 ? String(Math.round(sh.monthlyLimitBytes / 1073741824 * 100) / 100) : '0';
-      var body = field('fShareLimit2', '总流量上限 GB（0 = 不限）', limitGB, '改小到已用以下会立刻停用')
+      var body = field('fShareNodeFilter2', '只分享含这些字的节点（不填 = 全部）', sh.nodeFilter || '', '例如填 香港 或 HK,JP')
+        + field('fShareLimit2', '总流量上限 GB（0 = 不限）', limitGB, '改小到已用以下会立刻停用')
         + field('fShareMonthly2', '月流量上限 GB（0 = 不限）', monthlyGB, '每月用尽就停，下个月从零开始')
         + field('fShareResetDay2', '月流量重置日（每月几号，1-28）', String(sh.resetDay || 1), '')
         + '<div class="field"><label>到期日（清空 = 不设到期）</label>'
@@ -1482,7 +1485,7 @@ document.getElementById('mainView').addEventListener('click', function (e) {
         return api('/api/shares/' + sh.id, { method: 'PUT', body: {
           limitGB: Number(val('fShareLimit2')) || 0,
           monthlyLimitGB: Number(val('fShareMonthly2')) || 0,
-          expiresDate: val('fShareExpiry2'), resetDay: Number(val('fShareResetDay2')) || 1
+          expiresDate: val('fShareExpiry2'), resetDay: Number(val('fShareResetDay2')) || 1, nodeFilter: val('fShareNodeFilter2')
         } })
           .then(loadState);
       }, '保存');
