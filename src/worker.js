@@ -1,4 +1,4 @@
-// sub-merge-cf v2.6.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v2.7.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -546,6 +546,19 @@ function parseExpiry(body) {
       ? Date.now() + Math.min(3650, Number(body.days)) * 86400000 : 0;
   }
   return undefined;
+}
+function applyNodeFilter(nodes, filterText) {
+  const text = String(filterText || '').trim();
+  if (!text) return nodes;
+  const parsed = parseInstructions(text);
+  if (parsed.rules.length && !parsed.errors.length) {
+    return applyCleanupRules(nodes, text, {});
+  }
+  const keys = text.split(/[,，、\s]+|和|或/).map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+  if (!keys.length) return nodes;
+  return nodes.filter((n) => keys.some(
+    (k) => String(n.name || '').toLowerCase().includes(k)));
 }
 function shareStopped(sh) {
   if (sh.expires_at && sh.expires_at < Date.now()) return true;
@@ -1118,7 +1131,16 @@ async function handleApi(request, env, url) {
     const kind = body.kind === 'source' ? 'source'
       : body.kind === 'custom' ? 'custom' : 'subscription';
     const targetId = Number(body.targetId) || 0;
-    const customName = String(body.customName || '').slice(0, 100) || '粘贴分享';
+    let customName = String(body.customName || '').trim().slice(0, 100);
+    if (kind === 'custom' && !customName) {
+      const rows = (await env.DB.prepare(
+        "SELECT custom_name FROM shares WHERE kind = 'custom'",
+      ).all()).results || [];
+      const used = new Set(rows.map((r) => r.custom_name));
+      let n = 1;
+      while (used.has('链接' + n)) n += 1;
+      customName = '链接' + n;
+    }
     const customContent = String(body.customContent || '').slice(0, 200000);
     const expiresAt = parseExpiry(body) || 0;
     const resetDay = Math.max(1, Math.min(28, Number(body.resetDay) || 1));
@@ -1169,6 +1191,10 @@ async function handleApi(request, env, url) {
       bjMonthKey(Date.now(), resetDay), resetDay,
       body.nodeFilter !== undefined ? String(body.nodeFilter || '').slice(0, 200) : (row.node_filter || ''),
       row.id).run();
+    if (body.customName !== undefined && row.kind === 'custom') {
+      await env.DB.prepare('UPDATE shares SET custom_name = ? WHERE id = ?')
+        .bind(String(body.customName || '').trim().slice(0, 100) || row.custom_name, row.id).run();
+    }
     return json({ ok: true });
   }
   if (path === '/api/gist/config' && method === 'POST') {
@@ -1689,14 +1715,7 @@ async function handleOutput(request, env, url, opts) {
   let nodes = sourceRow
     ? await mergedNodes(env, [sourceRow.id], 'connection', 'original', opts.allowDisabled)
     : await mergedNodes(env, await subscriptionSourceIds(env, sub.id), sub.dedupe, sub.sort_nodes, opts.allowDisabled);
-  if (opts.nodeFilter) {
-    const keys = String(opts.nodeFilter).split(/[,，\s]+/).filter(Boolean)
-      .map((k) => k.toLowerCase());
-    if (keys.length) {
-      nodes = nodes.filter((n) => keys.some(
-        (k) => String(n.name || '').toLowerCase().includes(k)));
-    }
-  }
+  nodes = applyNodeFilter(nodes, opts.nodeFilter);
   const body = spec.produce(nodes, remark);
   return new Response(request.method === 'HEAD' ? null : body, {
     headers: {
@@ -1817,14 +1836,7 @@ export default {
           if (!fmtName) return new Response('not found', { status: 404 });
           const spec = FORMATS[fmtName];
           let nodes = (await resolveTextContent(sh.custom_content || '', '')).nodes;
-          if (sh.node_filter) {
-            const keys = String(sh.node_filter).split(/[,，\s]+/).filter(Boolean)
-              .map((k) => k.toLowerCase());
-            if (keys.length) {
-              nodes = nodes.filter((n) => keys.some(
-                (k) => String(n.name || '').toLowerCase().includes(k)));
-            }
-          }
+          nodes = applyNodeFilter(nodes, sh.node_filter);
           const remark = sh.custom_name || '粘贴分享';
           out = new Response(request.method === 'HEAD' ? null : spec.produce(nodes, remark), {
             headers: {

@@ -113,7 +113,7 @@ export function parseInstructions(text) {
       const to = cleanTarget(m[2]);
       if (from) { rules.push({ type: 'replace', from, to }); continue; }
     }
-    if ((m = s.match(/^(?:只保留|只留|仅保留|保留)(.+)$/))) {
+    if ((m = s.match(/^(?:只保留|只留|仅保留|保留|只要|只分享|只给|分享含|含)(.+)$/))) {
       const keywords = splitKeywords(m[1]);
       if (keywords.length) { rules.push({ type: 'include', keywords }); continue; }
     }

@@ -423,7 +423,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v2.6.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v2.7.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -869,7 +869,7 @@ function fileRow(f) {
     + '<button class="del" type="button" data-file-del="' + f.id + '">删除</button></div>';
 }
 function shareRow(sh) {
-  var target = sh.kind === 'custom' ? ('粘贴：' + (sh.customName || '粘贴分享'))
+  var target = sh.kind === 'custom' ? (sh.customName || '链接')
     : sh.kind === 'source'
     ? (state.sources.filter(function (x) { return x.id === sh.targetId; })[0] || {}).name
     : (state.subscriptions.filter(function (x) { return x.id === sh.targetId; })[0] || {}).name;
@@ -882,7 +882,7 @@ function shareRow(sh) {
       : '');
   var pct = sh.limitBytes > 0 ? Math.min(100, Math.round(sh.usedBytes / sh.limitBytes * 100)) : 0;
   return '<div class="row"><div class="info"><div class="name">' + esc(target || '已删除')
-    + (sh.nodeFilter ? ' · 只含「' + esc(sh.nodeFilter) + '」节点' : '') + '</div>'
+    + (sh.nodeFilter ? ' · 规则：' + esc(sh.nodeFilter) : '') + '</div>'
     + '<div class="meta">' + (sh.expired ? '<span class="err">已停用（到期或流量用尽）</span>'
       : (sh.expiresAt ? '到期 ' + bjDateTime(sh.expiresAt) : '不设到期日'))
     + ' · 打开 ' + sh.hits + ' 次<br>' + usage + '<br>' + esc(sh.url) + '</div>'
@@ -918,10 +918,10 @@ document.getElementById('addShareBtn').addEventListener('click', function () {
           + esc(t.label) + '</div></div><span class="check' + (i === 0 ? '' : ' none') + '">✓</span></div>';
       }).join('')
     + '</div><div id="shareCustomBox">'
-    + field('fShareCustomName', '分享名称', '粘贴分享', '对方客户端里显示的名字')
+    + field('fShareCustomName', '分享名称（不填自动命名）', '', '不填就叫链接1、链接2…，以后在管理里能改')
     + '<div class="field"><label for="fShareCustomContent">粘贴链接 / 节点</label>'
     + '<textarea id="fShareCustomContent" style="min-height:120px" placeholder="订阅链接、单个节点链接、多个节点混粘都可以"></textarea></div></div>'
-    + field('fShareNodeFilter', '只分享含这些字的节点（不填 = 全部）', '', '例如填 香港 或 HK,JP，多个用逗号隔开')
+    + field('fShareNodeFilter', '节点筛选 / 改名（用话说就行，不填 = 全部）', '', '例如：只要香港和日本，不要美国；把香港换成HK')
     + field('fShareLimit', '总流量上限 GB（0 = 不限）', '0', '用完自动停')
     + field('fShareMonthly', '月流量上限 GB（0 = 不限）', '0', '每月用尽就停，下个周期从零开始计')
     + field('fShareResetDay', '月流量重置日（每月几号，1-28）', '1', '例如填 15，就是每月 15 号重新开始计')
@@ -1478,7 +1478,10 @@ document.getElementById('mainView').addEventListener('click', function (e) {
     if (sh) {
       var limitGB = sh.limitBytes > 0 ? String(Math.round(sh.limitBytes / 1073741824 * 100) / 100) : '0';
       var monthlyGB = sh.monthlyLimitBytes > 0 ? String(Math.round(sh.monthlyLimitBytes / 1073741824 * 100) / 100) : '0';
-      var body = field('fShareNodeFilter2', '只分享含这些字的节点（不填 = 全部）', sh.nodeFilter || '', '例如填 香港 或 HK,JP')
+      var body = (sh.kind === 'custom'
+          ? field('fShareCustomName2', '分享名称', sh.customName || '', '改名后对方客户端刷新就变')
+          : '')
+        + field('fShareNodeFilter2', '节点筛选 / 改名（用话说就行，不填 = 全部）', sh.nodeFilter || '', '例如：只要香港和日本，不要美国；把香港换成HK')
         + field('fShareLimit2', '总流量上限 GB（0 = 不限）', limitGB, '改小到已用以下会立刻停用')
         + field('fShareMonthly2', '月流量上限 GB（0 = 不限）', monthlyGB, '每月用尽就停，下个月从零开始')
         + field('fShareResetDay2', '月流量重置日（每月几号，1-28）', String(sh.resetDay || 1), '')
@@ -1492,7 +1495,7 @@ document.getElementById('mainView').addEventListener('click', function (e) {
         return api('/api/shares/' + sh.id, { method: 'PUT', body: {
           limitGB: Number(val('fShareLimit2')) || 0,
           monthlyLimitGB: Number(val('fShareMonthly2')) || 0,
-          expiresDate: val('fShareExpiry2'), resetDay: Number(val('fShareResetDay2')) || 1, nodeFilter: val('fShareNodeFilter2')
+          expiresDate: val('fShareExpiry2'), resetDay: Number(val('fShareResetDay2')) || 1, nodeFilter: val('fShareNodeFilter2'), customName: document.getElementById('fShareCustomName2') ? val('fShareCustomName2') : undefined
         } })
           .then(loadState);
       }, '保存');
