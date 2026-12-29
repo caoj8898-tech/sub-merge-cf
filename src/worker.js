@@ -1,4 +1,4 @@
-// sub-merge-cf v2.5.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v2.6.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '2.5.0';
+const VERSION = '2.6.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -102,7 +102,9 @@ const SCHEMA = [
     month_used_bytes INTEGER DEFAULT 0,
     month_key TEXT DEFAULT '',
     reset_day INTEGER DEFAULT 1,
-    node_filter TEXT DEFAULT ''
+    node_filter TEXT DEFAULT '',
+    custom_name TEXT DEFAULT '',
+    custom_content TEXT DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS short_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -146,6 +148,8 @@ function ensureSchema(env) {
         month_key: "TEXT DEFAULT ''",
         reset_day: 'INTEGER DEFAULT 1',
         node_filter: "TEXT DEFAULT ''",
+        custom_name: "TEXT DEFAULT ''",
+        custom_content: "TEXT DEFAULT ''",
       });
       await addMissingColumns(env, 'subscriptions', {
         dedupe: "TEXT DEFAULT 'connection'",
@@ -739,6 +743,7 @@ async function buildState(env, origin) {
       limitBytes: sh.limit_bytes || 0, usedBytes: sh.used_bytes || 0, hits: sh.hits || 0,
       monthlyLimitBytes: sh.monthly_limit_bytes || 0, monthUsedBytes: shareMonthUsed(sh),
       resetDay: sh.reset_day || 1, nodeFilter: sh.node_filter || '',
+      customName: sh.custom_name || '',
       url: origin + '/share/' + sh.token + '/sub',
     })),
     gist: {
@@ -1110,20 +1115,29 @@ async function handleApi(request, env, url) {
   }
   if (path === '/api/shares' && method === 'POST') {
     const body = await readJson(request);
-    const kind = body.kind === 'source' ? 'source' : 'subscription';
-    const targetId = Number(body.targetId);
+    const kind = body.kind === 'source' ? 'source'
+      : body.kind === 'custom' ? 'custom' : 'subscription';
+    const targetId = Number(body.targetId) || 0;
+    const customName = String(body.customName || '').slice(0, 100) || '粘贴分享';
+    const customContent = String(body.customContent || '').slice(0, 200000);
     const expiresAt = parseExpiry(body) || 0;
     const resetDay = Math.max(1, Math.min(28, Number(body.resetDay) || 1));
     const limitBytes = Math.max(0, Math.floor((Number(body.limitGB) || 0) * 1024 * 1024 * 1024));
     const monthlyLimitBytes = Math.max(0, Math.floor((Number(body.monthlyLimitGB) || 0) * 1024 * 1024 * 1024));
-    const exists = kind === 'source' ? await getSource(env, targetId) : await getSubscription(env, targetId);
-    if (!exists) throw new HttpError(400, '要分享的订阅不存在');
+    if (kind === 'custom') {
+      if (!customContent.trim()) throw new HttpError(400, '请粘贴要分享的链接或节点');
+      await resolveTextContent(customContent, '');
+    } else {
+      const exists = kind === 'source' ? await getSource(env, targetId) : await getSubscription(env, targetId);
+      if (!exists) throw new HttpError(400, '要分享的订阅不存在');
+    }
     const token = randomToken();
     await env.DB.prepare(
-      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits, monthly_limit_bytes, month_used_bytes, month_key, reset_day, node_filter) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)',
+      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits, monthly_limit_bytes, month_used_bytes, month_key, reset_day, node_filter, custom_name, custom_content) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?, ?)',
     ).bind(token, kind, targetId, expiresAt, Date.now(),
       limitBytes, monthlyLimitBytes, bjMonthKey(Date.now(), resetDay), resetDay,
-      String(body.nodeFilter || '').slice(0, 200)).run();
+      String(body.nodeFilter || '').slice(0, 200),
+      kind === 'custom' ? customName : '', kind === 'custom' ? customContent : '').run();
     return json({ ok: true, url: origin + '/share/' + token + '/sub' }, 201);
   }
   const shareMatch = path.match(/^\/api\/shares\/(\d+)$/);
@@ -1797,14 +1811,39 @@ export default {
             status: 410, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           });
         }
-        const target = sh.kind === 'source'
-          ? await getSource(env, sh.target_id)
-          : await getSubscription(env, sh.target_id);
-        if (!target) return new Response('not found', { status: 404 });
-        const inner = new URL(url.origin + '/' + target.token + '/' + sharePub[2]);
-        inner.search = url.search;
-        const out = await handleOutput(request, env, inner,
-          { allowDisabled: true, nodeFilter: sh.node_filter || '' });
+        let out = null;
+        if (sh.kind === 'custom') {
+          const fmtName = PATH_FORMATS[sharePub[2]];
+          if (!fmtName) return new Response('not found', { status: 404 });
+          const spec = FORMATS[fmtName];
+          let nodes = (await resolveTextContent(sh.custom_content || '', '')).nodes;
+          if (sh.node_filter) {
+            const keys = String(sh.node_filter).split(/[,，\s]+/).filter(Boolean)
+              .map((k) => k.toLowerCase());
+            if (keys.length) {
+              nodes = nodes.filter((n) => keys.some(
+                (k) => String(n.name || '').toLowerCase().includes(k)));
+            }
+          }
+          const remark = sh.custom_name || '粘贴分享';
+          out = new Response(request.method === 'HEAD' ? null : spec.produce(nodes, remark), {
+            headers: {
+              'Content-Type': spec.type,
+              'Cache-Control': 'no-store',
+              'Profile-Title': `base64:${utf8B64(remark)}`,
+              'Content-Disposition': `attachment; filename="${spec.file}"`,
+            },
+          });
+        } else {
+          const target = sh.kind === 'source'
+            ? await getSource(env, sh.target_id)
+            : await getSubscription(env, sh.target_id);
+          if (!target) return new Response('not found', { status: 404 });
+          const inner = new URL(url.origin + '/' + target.token + '/' + sharePub[2]);
+          inner.search = url.search;
+          out = await handleOutput(request, env, inner,
+            { allowDisabled: true, nodeFilter: sh.node_filter || '' });
+        }
         if (out && request.method === 'GET') {
           const text = await out.clone().text();
           const bytes = new TextEncoder().encode(text).length;

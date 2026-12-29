@@ -423,7 +423,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v2.5.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v2.6.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -869,7 +869,8 @@ function fileRow(f) {
     + '<button class="del" type="button" data-file-del="' + f.id + '">删除</button></div>';
 }
 function shareRow(sh) {
-  var target = sh.kind === 'source'
+  var target = sh.kind === 'custom' ? ('粘贴：' + (sh.customName || '粘贴分享'))
+    : sh.kind === 'source'
     ? (state.sources.filter(function (x) { return x.id === sh.targetId; })[0] || {}).name
     : (state.subscriptions.filter(function (x) { return x.id === sh.targetId; })[0] || {}).name;
   var usage = (sh.limitBytes > 0
@@ -905,18 +906,22 @@ function openFileSheet(file) {
 }
 document.getElementById('addFileBtn').addEventListener('click', function () { openFileSheet(null); });
 document.getElementById('addShareBtn').addEventListener('click', function () {
-  var targets = state.subscriptions
+  var targets = [{ kind: 'custom', id: 0, label: '粘贴一条链接 / 节点' }].concat(state.subscriptions
     .map(function (x) { return { kind: 'subscription', id: x.id, label: '组合：' + x.name + (x.enabled ? '' : '（已停用）') }; })
     .concat(state.sources
-      .map(function (x) { return { kind: 'source', id: x.id, label: '单条：' + x.name + (x.enabled ? '' : '（已停用）') }; }));
-  if (!targets.length) { alert('没有可分享的订阅'); return; }
+      .map(function (x) { return { kind: 'source', id: x.id, label: '单条：' + x.name + (x.enabled ? '' : '（已停用）') }; })));
   var selected = 0;
   var body = '<div class="field"><label>分享哪条</label>'
+    + (state.sources.length ? '' : '<div class="hint">面板里还没有单条来源，所以这里只有组合；单条链接/节点选第一项粘贴即可，或先去订阅页添加来源。</div>')
     + targets.map(function (t, i) {
         return '<div class="check-row" data-share-target="' + i + '"><div class="info"><div class="name">'
           + esc(t.label) + '</div></div><span class="check' + (i === 0 ? '' : ' none') + '">✓</span></div>';
       }).join('')
-    + '</div>' + field('fShareNodeFilter', '只分享含这些字的节点（不填 = 全部）', '', '例如填 香港 或 HK,JP，多个用逗号隔开')
+    + '</div><div id="shareCustomBox">'
+    + field('fShareCustomName', '分享名称', '粘贴分享', '对方客户端里显示的名字')
+    + '<div class="field"><label for="fShareCustomContent">粘贴链接 / 节点</label>'
+    + '<textarea id="fShareCustomContent" style="min-height:120px" placeholder="订阅链接、单个节点链接、多个节点混粘都可以"></textarea></div></div>'
+    + field('fShareNodeFilter', '只分享含这些字的节点（不填 = 全部）', '', '例如填 香港 或 HK,JP，多个用逗号隔开')
     + field('fShareLimit', '总流量上限 GB（0 = 不限）', '0', '用完自动停')
     + field('fShareMonthly', '月流量上限 GB（0 = 不限）', '0', '每月用尽就停，下个周期从零开始计')
     + field('fShareResetDay', '月流量重置日（每月几号，1-28）', '1', '例如填 15，就是每月 15 号重新开始计')
@@ -929,7 +934,7 @@ document.getElementById('addShareBtn').addEventListener('click', function () {
       }).join('') + '</div></div>';
   openSheet('新建限时分享', body, function () {
     var t = targets[selected];
-    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, expiresDate: val('fShareExpiry'), resetDay: Number(val('fShareResetDay')) || 1, limitGB: Number(val('fShareLimit')) || 0, monthlyLimitGB: Number(val('fShareMonthly')) || 0, nodeFilter: val('fShareNodeFilter') } })
+    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, expiresDate: val('fShareExpiry'), resetDay: Number(val('fShareResetDay')) || 1, limitGB: Number(val('fShareLimit')) || 0, monthlyLimitGB: Number(val('fShareMonthly')) || 0, nodeFilter: val('fShareNodeFilter'), customName: val('fShareCustomName'), customContent: document.getElementById('fShareCustomContent').value } })
       .then(function (data) { alert('分享链接：' + data.url); return loadState(); });
   }, '生成');
   document.querySelectorAll('[data-share-target]').forEach(function (el) {
@@ -938,6 +943,8 @@ document.getElementById('addShareBtn').addEventListener('click', function () {
       document.querySelectorAll('[data-share-target] .check').forEach(function (c, i) {
         c.classList.toggle('none', i !== selected);
       });
+      document.getElementById('shareCustomBox').style.display =
+        targets[selected].kind === 'custom' ? '' : 'none';
     });
   });
   document.querySelectorAll('#shareDays .chip').forEach(function (el) {

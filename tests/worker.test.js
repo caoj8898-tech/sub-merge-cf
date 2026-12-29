@@ -836,6 +836,18 @@ test('hosted files and expiring shares', async () => {
   await call(`/api/shares/${share.id}`, { method: 'DELETE' });
   const gone = await worker.fetch(new Request(url), env);
   assert.equal(gone.status, 410);
+  res = await call('/api/shares', {
+    method: 'POST',
+    json: {
+      kind: 'custom', customName: '测试粘贴',
+      customContent: 'trojan://pass@example.com:443#HK-Node',
+    },
+  });
+  assert.equal(res.status, 201);
+  const customUrl = (await res.json()).url;
+  const customOut = await worker.fetch(new Request(customUrl), env);
+  assert.equal(customOut.status, 200);
+  assert.ok(Buffer.from(await customOut.text(), 'base64').toString().includes('HK-Node'));
 });
 
 test('admin page + manifest + icon', async () => {
