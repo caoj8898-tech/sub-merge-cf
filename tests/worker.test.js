@@ -24,6 +24,7 @@ function makeDb() {
   const columns = {
     sources: ['id', 'name', 'kind', 'content', 'prefix', 'user_agent', 'enabled', 'sort', 'created_at', 'last_fetch_at', 'last_status', 'last_count', 'parsed_nodes', 'content_hash'],
     subscriptions: ['id', 'name', 'remark', 'token', 'enabled', 'sort', 'created_at'],
+    shares: ['id', 'token', 'kind', 'target_id', 'expires_at', 'created_at'],
   };
 
   function insertRow(table, norm, args, orIgnore) {
@@ -133,7 +134,7 @@ function makeDb() {
           if (row) row.clicks = (row.clicks || 0) + 1;
           return { meta: {} };
         }
-        m = norm.match(/^UPDATE (sources|subscriptions|hosted_files) SET (.+) WHERE id = \?/);
+        m = norm.match(/^UPDATE (sources|subscriptions|hosted_files|shares) SET (.+) WHERE id = \?/);
         if (m) {
           const cols = m[2].split(',').map((s) => s.trim().split(' ')[0]);
           const id = args[args.length - 1];
@@ -823,11 +824,13 @@ test('hosted files and expiring shares', async () => {
 
   const sub = state.subscriptions[0];
   res = await call('/api/shares', {
-    method: 'POST', json: { kind: 'subscription', targetId: sub.id, days: 7 },
+    method: 'POST', json: { kind: 'subscription', targetId: sub.id, days: 7, limitGB: 0.000000001 },
   });
   const { url } = await res.json();
   const shared = await worker.fetch(new Request(url), env);
   assert.equal(shared.status, 200);
+  const exhausted = await worker.fetch(new Request(url), env);
+  assert.equal(exhausted.status, 410);
   res = await call('/api/state');
   const share = (await res.json()).shares[0];
   await call(`/api/shares/${share.id}`, { method: 'DELETE' });

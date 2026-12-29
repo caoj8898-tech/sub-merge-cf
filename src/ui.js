@@ -423,7 +423,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v2.1.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v2.2.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -867,10 +867,17 @@ function shareRow(sh) {
   var target = sh.kind === 'source'
     ? (state.sources.filter(function (x) { return x.id === sh.targetId; })[0] || {}).name
     : (state.subscriptions.filter(function (x) { return x.id === sh.targetId; })[0] || {}).name;
+  var usage = sh.limitBytes > 0
+    ? '已用 ' + fmtBytes(sh.usedBytes) + ' / 上限 ' + fmtBytes(sh.limitBytes)
+    : '已用 ' + fmtBytes(sh.usedBytes) + ' · 不限流量';
+  var pct = sh.limitBytes > 0 ? Math.min(100, Math.round(sh.usedBytes / sh.limitBytes * 100)) : 0;
   return '<div class="row"><div class="info"><div class="name">' + esc(target || '已删除') + '</div>'
-    + '<div class="meta">' + (sh.expired ? '<span class="err">已过期</span>' : '到期 ' + bjDateTime(sh.expiresAt))
-    + '<br>' + esc(sh.url) + '</div></div>'
+    + '<div class="meta">' + (sh.expired ? '<span class="err">已停用（过期或流量用尽）</span>' : '到期 ' + bjDateTime(sh.expiresAt))
+    + ' · 打开 ' + sh.hits + ' 次<br>' + usage + '<br>' + esc(sh.url) + '</div>'
+    + (sh.limitBytes > 0 ? '<div class="flow-bar"><div class="flow-fill' + (pct >= 90 ? ' full' : pct >= 70 ? ' warn' : '') + '" style="width:' + pct + '%"></div></div>' : '')
+    + '</div>'
     + '<button class="edit" type="button" data-copy="' + esc(sh.url) + '">复制</button>'
+    + '<button class="edit" type="button" data-share-edit="' + sh.id + '">管理</button>'
     + '<button class="del" type="button" data-share-del="' + sh.id + '">删除</button></div>';
 }
 function openFileSheet(file) {
@@ -899,13 +906,14 @@ document.getElementById('addShareBtn').addEventListener('click', function () {
         return '<div class="check-row" data-share-target="' + i + '"><div class="info"><div class="name">'
           + esc(t.label) + '</div></div><span class="check' + (i === 0 ? '' : ' none') + '">✓</span></div>';
       }).join('')
-    + '</div><div class="field"><label>有效期</label><div class="chips" id="shareDays">'
+    + '</div>' + field('fShareLimit', '流量上限 GB（0 = 不限）', '0', '例如填 1，就是最多拉取 1GB 订阅内容，用尽自动停')
+    + '<div class="field"><label>有效期</label><div class="chips" id="shareDays">'
     + [1, 7, 30, 90].map(function (d) {
         return '<button class="chip' + (d === 7 ? ' on' : '') + '" type="button" data-days="' + d + '">' + d + ' 天</button>';
       }).join('') + '</div></div>';
   openSheet('新建限时分享', body, function () {
     var t = targets[selected];
-    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, days: days } })
+    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, days: days, limitGB: Number(val('fShareLimit')) || 0 } })
       .then(function (data) { alert('分享链接：' + data.url); return loadState(); });
   }, '生成');
   document.querySelectorAll('[data-share-target]').forEach(function (el) {
@@ -1430,6 +1438,30 @@ document.getElementById('mainView').addEventListener('click', function (e) {
     if (confirm('删除这个托管文件？链接会立刻失效。')) {
       api('/api/files/' + fileDelId, { method: 'DELETE' }).then(loadState)
         .catch(function (e) { alert(e.message); });
+    }
+    return;
+  }
+  var shareEditId = t.getAttribute('data-share-edit');
+  if (shareEditId) {
+    var sh = (state.shares || []).filter(function (x) { return String(x.id) === shareEditId; })[0];
+    if (sh) {
+      var limitGB = sh.limitBytes > 0 ? String(Math.round(sh.limitBytes / 1073741824 * 100) / 100) : '0';
+      var body = field('fShareLimit2', '流量上限 GB（0 = 不限）', limitGB, '改小到已用以下会立刻停用')
+        + '<div class="chips"><button class="chip" type="button" id="shareReset">已用流量清零</button>'
+        + '<button class="chip" type="button" id="shareExtend">延期 7 天</button></div>'
+        + '<div class="hint" style="margin-top:8px">已用 ' + fmtBytes(sh.usedBytes) + ' · 打开 ' + sh.hits + ' 次</div>';
+      openSheet('管理分享链接', body, function () {
+        return api('/api/shares/' + sh.id, { method: 'PUT', body: { limitGB: Number(val('fShareLimit2')) || 0 } })
+          .then(loadState);
+      }, '保存');
+      document.getElementById('shareReset').addEventListener('click', function () {
+        api('/api/shares/' + sh.id, { method: 'PUT', body: { resetUsed: true } })
+          .then(function () { alert('已清零'); return loadState(); });
+      });
+      document.getElementById('shareExtend').addEventListener('click', function () {
+        api('/api/shares/' + sh.id, { method: 'PUT', body: { days: 7 } })
+          .then(function () { alert('已延期 7 天'); return loadState(); });
+      });
     }
     return;
   }

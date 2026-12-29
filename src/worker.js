@@ -1,4 +1,4 @@
-// sub-merge-cf v2.1.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v2.2.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -94,7 +94,10 @@ const SCHEMA = [
     kind TEXT,
     target_id INTEGER,
     expires_at INTEGER,
-    created_at INTEGER
+    created_at INTEGER,
+    limit_bytes INTEGER DEFAULT 0,
+    used_bytes INTEGER DEFAULT 0,
+    hits INTEGER DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS short_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,6 +132,11 @@ function ensureSchema(env) {
         await env.DB.prepare('UPDATE sources SET token = ? WHERE id = ?')
           .bind(randomToken(), row.id).run();
       }
+      await addMissingColumns(env, 'shares', {
+        limit_bytes: 'INTEGER DEFAULT 0',
+        used_bytes: 'INTEGER DEFAULT 0',
+        hits: 'INTEGER DEFAULT 0',
+      });
       await addMissingColumns(env, 'subscriptions', {
         dedupe: "TEXT DEFAULT 'connection'",
         sort_nodes: "TEXT DEFAULT 'original'",
@@ -684,7 +692,9 @@ async function buildState(env, origin) {
     shares: shareRows.map((sh) => ({
       id: sh.id, kind: sh.kind, targetId: sh.target_id,
       expiresAt: sh.expires_at, createdAt: sh.created_at,
-      expired: sh.expires_at && sh.expires_at < Date.now(),
+      expired: (sh.expires_at && sh.expires_at < Date.now())
+        || (sh.limit_bytes > 0 && (sh.used_bytes || 0) >= sh.limit_bytes),
+      limitBytes: sh.limit_bytes || 0, usedBytes: sh.used_bytes || 0, hits: sh.hits || 0,
       url: origin + '/share/' + sh.token + '/sub',
     })),
     gist: {
@@ -1059,17 +1069,35 @@ async function handleApi(request, env, url) {
     const kind = body.kind === 'source' ? 'source' : 'subscription';
     const targetId = Number(body.targetId);
     const days = Math.max(1, Math.min(365, Number(body.days) || 7));
+    const limitBytes = Math.max(0, Math.floor((Number(body.limitGB) || 0) * 1024 * 1024 * 1024));
     const exists = kind === 'source' ? await getSource(env, targetId) : await getSubscription(env, targetId);
     if (!exists) throw new HttpError(400, '要分享的订阅不存在');
     const token = randomToken();
     await env.DB.prepare(
-      'INSERT INTO shares (token, kind, target_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).bind(token, kind, targetId, Date.now() + days * 86400000, Date.now()).run();
+      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits) VALUES (?, ?, ?, ?, ?, ?, 0, 0)',
+    ).bind(token, kind, targetId, Date.now() + days * 86400000, Date.now(), limitBytes).run();
     return json({ ok: true, url: origin + '/share/' + token + '/sub' }, 201);
   }
   const shareMatch = path.match(/^\/api\/shares\/(\d+)$/);
   if (shareMatch && method === 'DELETE') {
     await env.DB.prepare('DELETE FROM shares WHERE id = ?').bind(Number(shareMatch[1])).run();
+    return json({ ok: true });
+  }
+  if (shareMatch && method === 'PUT') {
+    const body = await readJson(request);
+    const row = await env.DB.prepare('SELECT * FROM shares WHERE id = ?')
+      .bind(Number(shareMatch[1])).first();
+    if (!row) return json({ error: '分享不存在' }, 404);
+    const limitBytes = body.limitGB !== undefined
+      ? Math.max(0, Math.floor((Number(body.limitGB) || 0) * 1024 * 1024 * 1024))
+      : (row.limit_bytes || 0);
+    const usedBytes = body.resetUsed ? 0 : (row.used_bytes || 0);
+    const expiresAt = body.days !== undefined
+      ? Date.now() + Math.max(1, Math.min(365, Number(body.days) || 7)) * 86400000
+      : row.expires_at;
+    await env.DB.prepare(
+      'UPDATE shares SET limit_bytes = ?, used_bytes = ?, expires_at = ? WHERE id = ?',
+    ).bind(limitBytes, usedBytes, expiresAt, row.id).run();
     return json({ ok: true });
   }
   if (path === '/api/gist/config' && method === 'POST') {
@@ -1699,8 +1727,9 @@ export default {
         const sh = await env.DB.prepare('SELECT * FROM shares WHERE token = ?')
           .bind(sharePub[1]).first();
         if (!sh || !constantTimeEqual(sharePub[1], sh.token)
-          || (sh.expires_at && sh.expires_at < Date.now())) {
-          return new Response('分享链接已过期或不存在', {
+          || (sh.expires_at && sh.expires_at < Date.now())
+          || (sh.limit_bytes > 0 && (sh.used_bytes || 0) >= sh.limit_bytes)) {
+          return new Response('分享链接已过期、流量用尽或不存在', {
             status: 410, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           });
         }
@@ -1711,6 +1740,13 @@ export default {
         const inner = new URL(url.origin + '/' + target.token + '/' + sharePub[2]);
         inner.search = url.search;
         const out = await handleOutput(request, env, inner);
+        if (out && request.method === 'GET') {
+          const text = await out.clone().text();
+          const bytes = new TextEncoder().encode(text).length;
+          await env.DB.prepare(
+            'UPDATE shares SET used_bytes = ?, hits = ? WHERE id = ?',
+          ).bind((sh.used_bytes || 0) + bytes, (sh.hits || 0) + 1, sh.id).run();
+        }
         if (out) return out;
         return new Response('not found', { status: 404 });
       }
