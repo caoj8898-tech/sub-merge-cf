@@ -1,4 +1,4 @@
-// sub-merge-cf v2.3.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v2.4.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -100,7 +100,8 @@ const SCHEMA = [
     hits INTEGER DEFAULT 0,
     monthly_limit_bytes INTEGER DEFAULT 0,
     month_used_bytes INTEGER DEFAULT 0,
-    month_key TEXT DEFAULT ''
+    month_key TEXT DEFAULT '',
+    reset_day INTEGER DEFAULT 1
   )`,
   `CREATE TABLE IF NOT EXISTS short_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,6 +143,7 @@ function ensureSchema(env) {
         monthly_limit_bytes: 'INTEGER DEFAULT 0',
         month_used_bytes: 'INTEGER DEFAULT 0',
         month_key: "TEXT DEFAULT ''",
+        reset_day: 'INTEGER DEFAULT 1',
       });
       await addMissingColumns(env, 'subscriptions', {
         dedupe: "TEXT DEFAULT 'connection'",
@@ -512,12 +514,32 @@ const REGION_FLAGS = [
   [/加拿大|CA|Canada/i, '🇨🇦'], [/澳大利亚|悉尼|AU|Australia/i, '🇦🇺'],
   [/印度|IN|India/i, '🇮🇳'], [/荷兰|NL|Netherlands/i, '🇳🇱'],
 ];
-function bjMonthKey(ts) {
+function bjMonthKey(ts, resetDay) {
+  const rd = Math.max(1, Math.min(28, Number(resetDay) || 1));
   const d = new Date((ts || Date.now()) + 8 * 3600 * 1000);
-  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0');
+  let y = d.getUTCFullYear();
+  let m = d.getUTCMonth() + 1;
+  if (d.getUTCDate() < rd) {
+    m -= 1;
+    if (m === 0) { m = 12; y -= 1; }
+  }
+  return y + '-' + String(m).padStart(2, '0') + '-' + rd;
 }
 function shareMonthUsed(sh) {
-  return sh.month_key === bjMonthKey() ? (sh.month_used_bytes || 0) : 0;
+  return sh.month_key === bjMonthKey(Date.now(), sh.reset_day)
+    ? (sh.month_used_bytes || 0) : 0;
+}
+function parseExpiry(body) {
+  if (body.expiresDate !== undefined) {
+    const m = String(body.expiresDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return 0;
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 15, 59, 59);
+  }
+  if (body.days !== undefined) {
+    return Number(body.days) > 0
+      ? Date.now() + Math.min(3650, Number(body.days)) * 86400000 : 0;
+  }
+  return undefined;
 }
 function shareStopped(sh) {
   if (sh.expires_at && sh.expires_at < Date.now()) return true;
@@ -714,6 +736,7 @@ async function buildState(env, origin) {
       expired: shareStopped(sh),
       limitBytes: sh.limit_bytes || 0, usedBytes: sh.used_bytes || 0, hits: sh.hits || 0,
       monthlyLimitBytes: sh.monthly_limit_bytes || 0, monthUsedBytes: shareMonthUsed(sh),
+      resetDay: sh.reset_day || 1,
       url: origin + '/share/' + sh.token + '/sub',
     })),
     gist: {
@@ -1087,16 +1110,17 @@ async function handleApi(request, env, url) {
     const body = await readJson(request);
     const kind = body.kind === 'source' ? 'source' : 'subscription';
     const targetId = Number(body.targetId);
-    const days = Math.max(0, Math.min(3650, Number(body.days) || 0));
+    const expiresAt = parseExpiry(body) || 0;
+    const resetDay = Math.max(1, Math.min(28, Number(body.resetDay) || 1));
     const limitBytes = Math.max(0, Math.floor((Number(body.limitGB) || 0) * 1024 * 1024 * 1024));
     const monthlyLimitBytes = Math.max(0, Math.floor((Number(body.monthlyLimitGB) || 0) * 1024 * 1024 * 1024));
     const exists = kind === 'source' ? await getSource(env, targetId) : await getSubscription(env, targetId);
     if (!exists) throw new HttpError(400, '要分享的订阅不存在');
     const token = randomToken();
     await env.DB.prepare(
-      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits, monthly_limit_bytes, month_used_bytes, month_key) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?)',
-    ).bind(token, kind, targetId, days > 0 ? Date.now() + days * 86400000 : 0, Date.now(),
-      limitBytes, monthlyLimitBytes, bjMonthKey()).run();
+      'INSERT INTO shares (token, kind, target_id, expires_at, created_at, limit_bytes, used_bytes, hits, monthly_limit_bytes, month_used_bytes, month_key, reset_day) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 0, ?, ?)',
+    ).bind(token, kind, targetId, expiresAt, Date.now(),
+      limitBytes, monthlyLimitBytes, bjMonthKey(Date.now(), resetDay), resetDay).run();
     return json({ ok: true, url: origin + '/share/' + token + '/sub' }, 201);
   }
   const shareMatch = path.match(/^\/api\/shares\/(\d+)$/);
@@ -1117,13 +1141,15 @@ async function handleApi(request, env, url) {
       ? Math.max(0, Math.floor((Number(body.monthlyLimitGB) || 0) * 1024 * 1024 * 1024))
       : (row.monthly_limit_bytes || 0);
     const monthUsedBytes = body.resetUsed ? 0 : shareMonthUsed(row);
-    const expiresAt = body.days !== undefined
-      ? (Number(body.days) > 0
-        ? Date.now() + Math.min(3650, Number(body.days)) * 86400000 : 0)
-      : row.expires_at;
+    const parsedExpiry = parseExpiry(body);
+    const expiresAt = parsedExpiry !== undefined ? parsedExpiry : row.expires_at;
+    const resetDay = body.resetDay !== undefined
+      ? Math.max(1, Math.min(28, Number(body.resetDay) || 1))
+      : (row.reset_day || 1);
     await env.DB.prepare(
-      'UPDATE shares SET limit_bytes = ?, used_bytes = ?, expires_at = ?, monthly_limit_bytes = ?, month_used_bytes = ?, month_key = ? WHERE id = ?',
-    ).bind(limitBytes, usedBytes, expiresAt, monthlyLimitBytes, monthUsedBytes, bjMonthKey(), row.id).run();
+      'UPDATE shares SET limit_bytes = ?, used_bytes = ?, expires_at = ?, monthly_limit_bytes = ?, month_used_bytes = ?, month_key = ?, reset_day = ? WHERE id = ?',
+    ).bind(limitBytes, usedBytes, expiresAt, monthlyLimitBytes, monthUsedBytes,
+      bjMonthKey(Date.now(), resetDay), resetDay, row.id).run();
     return json({ ok: true });
   }
   if (path === '/api/gist/config' && method === 'POST') {
@@ -1770,7 +1796,7 @@ export default {
           await env.DB.prepare(
             'UPDATE shares SET used_bytes = ?, hits = ?, month_used_bytes = ?, month_key = ? WHERE id = ?',
           ).bind((sh.used_bytes || 0) + bytes, (sh.hits || 0) + 1,
-            shareMonthUsed(sh) + bytes, bjMonthKey(), sh.id).run();
+            shareMonthUsed(sh) + bytes, bjMonthKey(Date.now(), sh.reset_day), sh.id).run();
         }
         if (out) return out;
         return new Response('not found', { status: 404 });

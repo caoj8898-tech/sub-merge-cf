@@ -423,7 +423,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v2.3.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v2.4.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -442,6 +442,11 @@ function pad2(n) { return (n < 10 ? '0' : '') + n; }
 function bjClock(ts) {
   var d = new Date(ts + 8 * 3600 * 1000);
   return pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes());
+}
+function bjDateInput(ts) {
+  var d = new Date(ts + 8 * 3600 * 1000);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0')
+    + '-' + String(d.getUTCDate()).padStart(2, '0');
 }
 function bjDateTime(ts) {
   var d = new Date(ts + 8 * 3600 * 1000);
@@ -871,7 +876,8 @@ function shareRow(sh) {
     ? '总已用 ' + fmtBytes(sh.usedBytes) + ' / ' + fmtBytes(sh.limitBytes)
     : '总已用 ' + fmtBytes(sh.usedBytes) + ' · 总量不限')
     + (sh.monthlyLimitBytes > 0
-      ? ' · 本月 ' + fmtBytes(sh.monthUsedBytes) + ' / ' + fmtBytes(sh.monthlyLimitBytes)
+      ? ' · 本周期 ' + fmtBytes(sh.monthUsedBytes) + ' / ' + fmtBytes(sh.monthlyLimitBytes)
+        + '（每月 ' + (sh.resetDay || 1) + ' 号重置）'
       : '');
   var pct = sh.limitBytes > 0 ? Math.min(100, Math.round(sh.usedBytes / sh.limitBytes * 100)) : 0;
   return '<div class="row"><div class="info"><div class="name">' + esc(target || '已删除') + '</div>'
@@ -904,22 +910,24 @@ document.getElementById('addShareBtn').addEventListener('click', function () {
       .map(function (x) { return { kind: 'source', id: x.id, label: '单条：' + x.name }; }));
   if (!targets.length) { alert('没有可分享的订阅'); return; }
   var selected = 0;
-  var days = 7;
   var body = '<div class="field"><label>分享哪条</label>'
     + targets.map(function (t, i) {
         return '<div class="check-row" data-share-target="' + i + '"><div class="info"><div class="name">'
           + esc(t.label) + '</div></div><span class="check' + (i === 0 ? '' : ' none') + '">✓</span></div>';
       }).join('')
     + '</div>' + field('fShareLimit', '总流量上限 GB（0 = 不限）', '0', '用完自动停')
-    + field('fShareMonthly', '月流量上限 GB（0 = 不限）', '0', '每月用尽就停，下个月从零开始计')
-    + '<div class="field"><label>有效期</label><div class="chips" id="shareDays">'
-    + [0, 1, 7, 30, 90].map(function (d) {
-        return '<button class="chip' + (d === 7 ? ' on' : '') + '" type="button" data-days="' + d + '">'
-          + (d === 0 ? '不设到期日' : d + ' 天') + '</button>';
+    + field('fShareMonthly', '月流量上限 GB（0 = 不限）', '0', '每月用尽就停，下个周期从零开始计')
+    + field('fShareResetDay', '月流量重置日（每月几号，1-28）', '1', '例如填 15，就是每月 15 号重新开始计')
+    + '<div class="field"><label>到期日（不填 = 不设到期）</label>'
+    + '<input type="date" id="fShareExpiry">'
+    + '<div class="chips" id="shareDays" style="margin-top:8px">'
+    + [0, 1, 7, 30, 90, 365].map(function (d) {
+        return '<button class="chip" type="button" data-days="' + d + '">'
+          + (d === 0 ? '不设到期日' : d + ' 天后') + '</button>';
       }).join('') + '</div></div>';
   openSheet('新建限时分享', body, function () {
     var t = targets[selected];
-    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, days: days, limitGB: Number(val('fShareLimit')) || 0, monthlyLimitGB: Number(val('fShareMonthly')) || 0 } })
+    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, expiresDate: val('fShareExpiry'), resetDay: Number(val('fShareResetDay')) || 1, limitGB: Number(val('fShareLimit')) || 0, monthlyLimitGB: Number(val('fShareMonthly')) || 0 } })
       .then(function (data) { alert('分享链接：' + data.url); return loadState(); });
   }, '生成');
   document.querySelectorAll('[data-share-target]').forEach(function (el) {
@@ -932,7 +940,15 @@ document.getElementById('addShareBtn').addEventListener('click', function () {
   });
   document.querySelectorAll('#shareDays .chip').forEach(function (el) {
     el.addEventListener('click', function () {
-      days = Number(el.getAttribute('data-days'));
+      var d = Number(el.getAttribute('data-days'));
+      var input = document.getElementById('fShareExpiry');
+      if (d === 0) { input.value = ''; }
+      else {
+        var t = new Date(Date.now() + 8 * 3600 * 1000 + d * 86400000);
+        input.value = t.getUTCFullYear() + '-'
+          + String(t.getUTCMonth() + 1).padStart(2, '0') + '-'
+          + String(t.getUTCDate()).padStart(2, '0');
+      }
       document.querySelectorAll('#shareDays .chip').forEach(function (c) {
         c.classList.toggle('on', c === el);
       });
@@ -1455,7 +1471,10 @@ document.getElementById('mainView').addEventListener('click', function (e) {
       var monthlyGB = sh.monthlyLimitBytes > 0 ? String(Math.round(sh.monthlyLimitBytes / 1073741824 * 100) / 100) : '0';
       var body = field('fShareLimit2', '总流量上限 GB（0 = 不限）', limitGB, '改小到已用以下会立刻停用')
         + field('fShareMonthly2', '月流量上限 GB（0 = 不限）', monthlyGB, '每月用尽就停，下个月从零开始')
-        + field('fShareDays2', '到期天数（0 = 不设到期日）', sh.expiresAt ? String(Math.max(0, Math.ceil((sh.expiresAt - Date.now()) / 86400000))) : '0', '从今天起算')
+        + field('fShareResetDay2', '月流量重置日（每月几号，1-28）', String(sh.resetDay || 1), '')
+        + '<div class="field"><label>到期日（清空 = 不设到期）</label>'
+        + '<input type="date" id="fShareExpiry2" value="'
+        + (sh.expiresAt ? bjDateInput(sh.expiresAt) : '') + '"></div>'
         + '<div class="chips"><button class="chip" type="button" id="shareReset">已用流量清零</button>'
         + '<button class="chip" type="button" id="shareExtend">延期 7 天</button></div>'
         + '<div class="hint" style="margin-top:8px">已用 ' + fmtBytes(sh.usedBytes) + ' · 打开 ' + sh.hits + ' 次</div>';
@@ -1463,7 +1482,7 @@ document.getElementById('mainView').addEventListener('click', function (e) {
         return api('/api/shares/' + sh.id, { method: 'PUT', body: {
           limitGB: Number(val('fShareLimit2')) || 0,
           monthlyLimitGB: Number(val('fShareMonthly2')) || 0,
-          days: Number(val('fShareDays2')) || 0
+          expiresDate: val('fShareExpiry2'), resetDay: Number(val('fShareResetDay2')) || 1
         } })
           .then(loadState);
       }, '保存');
