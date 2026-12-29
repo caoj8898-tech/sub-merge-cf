@@ -270,6 +270,11 @@ export function adminHtml() {
         </div>
 
         <div class="page-sec hidden" id="page-files">
+          <div class="card">
+            <div class="card-head"><h2>托管文件</h2><button class="add-btn" id="addFileBtn" type="button">＋ 新建文件</button></div>
+            <div id="fileList"></div>
+            <div class="empty">把 Clash 配置、规则等文本放这里在线编辑，生成专属链接，软件里填这个链接就能拉。</div>
+          </div>
     <div class="card">
       <div class="card-head"><h2>格式转换</h2></div>
       <div class="field">
@@ -341,10 +346,22 @@ export function adminHtml() {
               <button class="btn btn-plain" id="restoreBtn" type="button">导入恢复</button>
               <input type="file" id="restoreFile" accept=".json,application/json" class="hidden">
             </div>
+            <div class="action">
+              <div class="info">
+                <div class="title">Gist 云同步 <span id="gistStatus"></span></div>
+                <div class="desc">把备份同步到你自己的 GitHub 私密 Gist，换机拉回来。令牌只存在面板里。</div>
+              </div>
+              <button class="btn btn-plain" id="gistBtn" type="button">设置 / 同步</button>
+            </div>
           </div>
         </div>
 
         <div class="page-sec hidden" id="page-share">
+          <div class="card">
+            <div class="card-head"><h2>限时分享</h2><button class="add-btn" id="addShareBtn" type="button">＋ 新建分享</button></div>
+            <div id="shareList"></div>
+            <div class="empty">给别人一条带过期时间的订阅链接，到期自动失效，不暴露你的主链接。</div>
+          </div>
     <div class="card">
       <div class="card-head"><h2>短链接</h2></div>
       <div class="field">
@@ -377,6 +394,17 @@ export function adminHtml() {
             </div>
             <div class="action">
               <div class="info">
+                <div class="title">外观</div>
+                <div class="desc">自动按北京时间切换，或固定浅色/深色。</div>
+              </div>
+              <div class="chips" id="themeChips" style="margin-top:0">
+                <button class="chip" type="button" data-theme-pref="auto">自动</button>
+                <button class="chip" type="button" data-theme-pref="light">浅色</button>
+                <button class="chip" type="button" data-theme-pref="dark">深色</button>
+              </div>
+            </div>
+            <div class="action">
+              <div class="info">
                 <div class="title">改登录密码</div>
                 <div class="desc">管理页登录密码，和订阅链接令牌分开。</div>
               </div>
@@ -395,7 +423,7 @@ export function adminHtml() {
     </div>
   </div>
 
-  <footer><span id="footerVersion">v2.0.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v2.1.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -419,6 +447,9 @@ function bjDateTime(ts) {
   var d = new Date(ts + 8 * 3600 * 1000);
   return (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日 ' + pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes());
 }
+function themePref() {
+  try { return localStorage.getItem('themePref') || 'auto'; } catch (e) { return 'auto'; }
+}
 function autoDark() {
   var h = bjNow().getUTCHours();
   return h < 7 || h >= 18;
@@ -437,7 +468,12 @@ function nextBoundary() {
 }
 function applyTheme() {
   if (manualDark !== null && Date.now() >= manualUntil) manualDark = null;
-  var dark = manualDark !== null ? manualDark : autoDark();
+  var pref = themePref();
+  var dark = pref === 'dark' ? true : pref === 'light' ? false
+    : (manualDark !== null ? manualDark : autoDark());
+  document.querySelectorAll('#themeChips .chip').forEach(function (el) {
+    el.classList.toggle('on', el.getAttribute('data-theme-pref') === pref);
+  });
   document.body.classList.toggle('dark', dark);
   document.getElementById('themeColor').setAttribute('content', dark ? '#000000' : '#f2f2f7');
   document.getElementById('footerClock').textContent = bjClock(Date.now());
@@ -718,7 +754,7 @@ function render() {
   if (expandedSubId === null && state.subscriptions.length) {
     expandedSubId = state.subscriptions[0].id;
   }
-  var shownSubs = state.subscriptions.filter(function (x) { return matchQ(x.name) || matchQ(x.remarkText); });
+  var shownSubs = state.subscriptions.filter(function (x) { return x.enabled && (matchQ(x.name) || matchQ(x.remarkText)); });
   var hs = document.getElementById('helperStatus');
   if (hs && state.helper) {
     hs.textContent = (state.helper.online ? '· 在线' : (state.helper.configured ? '· 离线' : '· 未安装'))
@@ -735,9 +771,22 @@ function render() {
   if (subTab === 'remote') texts = [];
   if (subTab === 'local') urls = [];
   var archived = state.sources.filter(function (s) { return !s.enabled; });
-  document.getElementById('archiveList').innerHTML = archived.length
-    ? archived.map(sourceRow).join('')
-    : '<div class="empty">没有停用的订阅。</div>';
+  var archivedSubs = state.subscriptions.filter(function (x) { return !x.enabled; });
+  document.getElementById('archiveList').innerHTML =
+    (archived.length || archivedSubs.length)
+      ? archived.map(sourceRow).join('') + archivedSubs.map(subRow).join('')
+      : '<div class="empty">没有停用的订阅。</div>';
+  document.getElementById('fileList').innerHTML = (state.files || []).length
+    ? state.files.map(fileRow).join('') : '<div class="empty">还没有托管文件。</div>';
+  document.getElementById('shareList').innerHTML = (state.shares || []).length
+    ? state.shares.map(shareRow).join('') : '<div class="empty">还没有限时分享。</div>';
+  var gs = document.getElementById('gistStatus');
+  if (gs && state.gist) {
+    gs.textContent = state.gist.configured
+      ? '· 已配置' + (state.gist.lastSync ? ' · 上次同步 ' + relTime(state.gist.lastSync) : '')
+      : '· 未配置';
+    gs.style.color = state.gist.configured ? '#30d158' : '#ff9500';
+  }
   document.getElementById('urlList').innerHTML = urls.length
     ? urls.map(sourceRow).join('')
     : '<div class="empty">还没有订阅来源。点右上角「＋ 添加订阅」，把机场订阅链接加进来。</div>';
@@ -805,6 +854,104 @@ document.getElementById('restoreFile').addEventListener('change', function () {
     return loadState();
   }).catch(function (e) { alert('恢复失败：' + e.message); });
   this.value = '';
+});
+
+function fileRow(f) {
+  return '<div class="row"><div class="info"><div class="name">' + esc(f.name) + '</div>'
+    + '<div class="meta">' + f.size + ' 字节 · 更新 ' + relTime(f.updatedAt) + '<br>' + esc(f.url) + '</div></div>'
+    + '<button class="edit" type="button" data-copy="' + esc(f.url) + '">复制链接</button>'
+    + '<button class="edit" type="button" data-file-edit="' + f.id + '">编辑</button>'
+    + '<button class="del" type="button" data-file-del="' + f.id + '">删除</button></div>';
+}
+function shareRow(sh) {
+  var target = sh.kind === 'source'
+    ? (state.sources.filter(function (x) { return x.id === sh.targetId; })[0] || {}).name
+    : (state.subscriptions.filter(function (x) { return x.id === sh.targetId; })[0] || {}).name;
+  return '<div class="row"><div class="info"><div class="name">' + esc(target || '已删除') + '</div>'
+    + '<div class="meta">' + (sh.expired ? '<span class="err">已过期</span>' : '到期 ' + bjDateTime(sh.expiresAt))
+    + '<br>' + esc(sh.url) + '</div></div>'
+    + '<button class="edit" type="button" data-copy="' + esc(sh.url) + '">复制</button>'
+    + '<button class="del" type="button" data-share-del="' + sh.id + '">删除</button></div>';
+}
+function openFileSheet(file) {
+  var body = field('fFileName', '文件名', file && file.name, '例如 config.yaml / rules.txt')
+    + '<div class="field"><label for="fFileContent">内容</label>'
+    + '<textarea id="fFileContent" style="min-height:260px" placeholder="把配置文本粘进来">'
+    + esc(file ? file.content : '') + '</textarea></div>';
+  openSheet(file ? '编辑文件' : '新建托管文件', body, function () {
+    var payload = { name: val('fFileName'), content: document.getElementById('fFileContent').value };
+    if (!payload.name) throw new Error('请填写文件名');
+    if (file) return api('/api/files/' + file.id, { method: 'PUT', body: payload }).then(loadState);
+    return api('/api/files', { method: 'POST', body: payload }).then(loadState);
+  });
+}
+document.getElementById('addFileBtn').addEventListener('click', function () { openFileSheet(null); });
+document.getElementById('addShareBtn').addEventListener('click', function () {
+  var targets = state.subscriptions.filter(function (x) { return x.enabled; })
+    .map(function (x) { return { kind: 'subscription', id: x.id, label: '组合：' + x.name }; })
+    .concat(state.sources.filter(function (x) { return x.enabled; })
+      .map(function (x) { return { kind: 'source', id: x.id, label: '单条：' + x.name }; }));
+  if (!targets.length) { alert('没有可分享的订阅'); return; }
+  var selected = 0;
+  var days = 7;
+  var body = '<div class="field"><label>分享哪条</label>'
+    + targets.map(function (t, i) {
+        return '<div class="check-row" data-share-target="' + i + '"><div class="info"><div class="name">'
+          + esc(t.label) + '</div></div><span class="check' + (i === 0 ? '' : ' none') + '">✓</span></div>';
+      }).join('')
+    + '</div><div class="field"><label>有效期</label><div class="chips" id="shareDays">'
+    + [1, 7, 30, 90].map(function (d) {
+        return '<button class="chip' + (d === 7 ? ' on' : '') + '" type="button" data-days="' + d + '">' + d + ' 天</button>';
+      }).join('') + '</div></div>';
+  openSheet('新建限时分享', body, function () {
+    var t = targets[selected];
+    return api('/api/shares', { method: 'POST', body: { kind: t.kind, targetId: t.id, days: days } })
+      .then(function (data) { alert('分享链接：' + data.url); return loadState(); });
+  }, '生成');
+  document.querySelectorAll('[data-share-target]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      selected = Number(el.getAttribute('data-share-target'));
+      document.querySelectorAll('[data-share-target] .check').forEach(function (c, i) {
+        c.classList.toggle('none', i !== selected);
+      });
+    });
+  });
+  document.querySelectorAll('#shareDays .chip').forEach(function (el) {
+    el.addEventListener('click', function () {
+      days = Number(el.getAttribute('data-days'));
+      document.querySelectorAll('#shareDays .chip').forEach(function (c) {
+        c.classList.toggle('on', c === el);
+      });
+    });
+  });
+});
+document.getElementById('gistBtn').addEventListener('click', function () {
+  var body = '<div class="field"><label for="fGistToken">GitHub 令牌（只需 gist 权限）</label>'
+    + '<input id="fGistToken" type="password" placeholder="' + (state.gist && state.gist.configured ? '已保存，留空不改' : 'ghp_...') + '"></div>'
+    + field('fGistId', 'Gist ID（首次推送自动生成）', state.gist && state.gist.gistId, '留空自动创建')
+    + '<div class="chips"><button class="chip" type="button" id="gistPush">推送到 Gist</button>'
+    + '<button class="chip" type="button" id="gistPull">从 Gist 拉回</button></div>';
+  openSheet('Gist 云同步', body, function () {
+    return api('/api/gist/config', { method: 'POST', body: {
+      token: document.getElementById('fGistToken').value.trim(),
+      gistId: val('fGistId')
+    } }).then(loadState);
+  }, '保存设置');
+  var saveThen = function (path, okMsg) {
+    api('/api/gist/config', { method: 'POST', body: {
+      token: document.getElementById('fGistToken').value.trim(), gistId: val('fGistId')
+    } }).then(function () { return api(path, { method: 'POST', body: {} }); })
+      .then(function () { alert(okMsg); return loadState(); })
+      .catch(function (e) { alert(e.message); });
+  };
+  document.getElementById('gistPush').addEventListener('click', function () { saveThen('/api/gist/push', '已推送到 Gist'); });
+  document.getElementById('gistPull').addEventListener('click', function () { saveThen('/api/gist/pull', '已从 Gist 拉回'); });
+});
+document.getElementById('themeChips').addEventListener('click', function (e) {
+  var pref = e.target.getAttribute('data-theme-pref');
+  if (!pref) return;
+  try { localStorage.setItem('themePref', pref); } catch (err) {}
+  applyTheme();
 });
 
 function loadState() {
@@ -1272,6 +1419,26 @@ document.getElementById('mainView').addEventListener('click', function (e) {
     return;
   }
   var editId = t.getAttribute('data-edit');
+  var fileEditId = t.getAttribute('data-file-edit');
+  if (fileEditId) {
+    api('/api/files/' + fileEditId).then(function (data) { openFileSheet(data.file); })
+      .catch(function (e) { alert(e.message); });
+    return;
+  }
+  var fileDelId = t.getAttribute('data-file-del');
+  if (fileDelId) {
+    if (confirm('删除这个托管文件？链接会立刻失效。')) {
+      api('/api/files/' + fileDelId, { method: 'DELETE' }).then(loadState)
+        .catch(function (e) { alert(e.message); });
+    }
+    return;
+  }
+  var shareDelId = t.getAttribute('data-share-del');
+  if (shareDelId) {
+    api('/api/shares/' + shareDelId, { method: 'DELETE' }).then(loadState)
+      .catch(function (e) { alert(e.message); });
+    return;
+  }
   var delId = t.getAttribute('data-del');
   if (editId) {
     var s = state.sources.filter(function (x) { return String(x.id) === editId; })[0];

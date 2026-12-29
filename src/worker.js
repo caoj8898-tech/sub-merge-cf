@@ -1,4 +1,4 @@
-// sub-merge-cf v2.0.0 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v2.1.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -79,6 +79,22 @@ const SCHEMA = [
     subscription_id INTEGER,
     source_id INTEGER,
     PRIMARY KEY (subscription_id, source_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS hosted_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT,
+    content TEXT DEFAULT '',
+    token TEXT UNIQUE,
+    created_at INTEGER,
+    updated_at INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS shares (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token TEXT UNIQUE,
+    kind TEXT,
+    target_id INTEGER,
+    expires_at INTEGER,
+    created_at INTEGER
   )`,
   `CREATE TABLE IF NOT EXISTS short_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -653,8 +669,29 @@ async function buildState(env, origin) {
     shortUrl: `${origin}/s/${r.code}`,
   }));
   const helperLastSeen = Number(await configGet(env, 'helper_last_seen')) || 0;
+  const fileRows = (await env.DB.prepare(
+    'SELECT id, name, token, updated_at, length(content) AS size FROM hosted_files ORDER BY id DESC',
+  ).all()).results || [];
+  const shareRows = (await env.DB.prepare(
+    'SELECT * FROM shares ORDER BY id DESC',
+  ).all()).results || [];
   return {
     version: VERSION,
+    files: fileRows.map((f) => ({
+      id: f.id, name: f.name, size: f.size, updatedAt: f.updated_at,
+      url: origin + '/file/' + f.token + '/' + encodeURIComponent(f.name),
+    })),
+    shares: shareRows.map((sh) => ({
+      id: sh.id, kind: sh.kind, targetId: sh.target_id,
+      expiresAt: sh.expires_at, createdAt: sh.created_at,
+      expired: sh.expires_at && sh.expires_at < Date.now(),
+      url: origin + '/share/' + sh.token + '/sub',
+    })),
+    gist: {
+      configured: !!(await configGet(env, 'gist_token')),
+      gistId: (await configGet(env, 'gist_id')) || '',
+      lastSync: Number(await configGet(env, 'gist_last_sync')) || 0,
+    },
     helper: {
       configured: !!(await configGet(env, 'helper_secret_hash')),
       online: helperLastSeen > 0 && Date.now() - helperLastSeen < 3 * 60 * 1000,
@@ -988,6 +1025,97 @@ async function handleApi(request, env, url) {
       }
     }
     return json({ ok: true, sources: idMap.size });
+  }
+
+  if (path === '/api/files' && method === 'POST') {
+    const body = await readJson(request);
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) throw new HttpError(400, '请填写文件名');
+    const inserted = await env.DB.prepare(
+      'INSERT INTO hosted_files (name, content, token, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    ).bind(name, typeof body.content === 'string' ? body.content : '', randomToken(), Date.now(), Date.now()).run();
+    return json({ ok: true, id: inserted.meta && inserted.meta.last_row_id }, 201);
+  }
+  const fileMatch = path.match(/^\/api\/files\/(\d+)$/);
+  if (fileMatch) {
+    const id = Number(fileMatch[1]);
+    const row = await env.DB.prepare('SELECT * FROM hosted_files WHERE id = ?').bind(id).first();
+    if (!row) return json({ error: '文件不存在' }, 404);
+    if (method === 'GET') return json({ file: row });
+    if (method === 'PUT') {
+      const body = await readJson(request);
+      await env.DB.prepare('UPDATE hosted_files SET name = ?, content = ?, updated_at = ? WHERE id = ?')
+        .bind(typeof body.name === 'string' && body.name.trim() ? body.name.trim() : row.name,
+          typeof body.content === 'string' ? body.content : row.content, Date.now(), id).run();
+      return json({ ok: true });
+    }
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM hosted_files WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+  }
+  if (path === '/api/shares' && method === 'POST') {
+    const body = await readJson(request);
+    const kind = body.kind === 'source' ? 'source' : 'subscription';
+    const targetId = Number(body.targetId);
+    const days = Math.max(1, Math.min(365, Number(body.days) || 7));
+    const exists = kind === 'source' ? await getSource(env, targetId) : await getSubscription(env, targetId);
+    if (!exists) throw new HttpError(400, '要分享的订阅不存在');
+    const token = randomToken();
+    await env.DB.prepare(
+      'INSERT INTO shares (token, kind, target_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).bind(token, kind, targetId, Date.now() + days * 86400000, Date.now()).run();
+    return json({ ok: true, url: origin + '/share/' + token + '/sub' }, 201);
+  }
+  const shareMatch = path.match(/^\/api\/shares\/(\d+)$/);
+  if (shareMatch && method === 'DELETE') {
+    await env.DB.prepare('DELETE FROM shares WHERE id = ?').bind(Number(shareMatch[1])).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/gist/config' && method === 'POST') {
+    const body = await readJson(request);
+    if (typeof body.token === 'string' && body.token.trim()) {
+      await configSet(env, 'gist_token', body.token.trim());
+    }
+    if (typeof body.gistId === 'string') await configSet(env, 'gist_id', body.gistId.trim());
+    return json({ ok: true });
+  }
+  if ((path === '/api/gist/push' || path === '/api/gist/pull') && method === 'POST') {
+    const token = await configGet(env, 'gist_token');
+    if (!token) throw new HttpError(400, '先填 GitHub 令牌');
+    const headers = {
+      Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json',
+      'User-Agent': 'sub-merge-cf', 'Content-Type': 'application/json',
+    };
+    if (path === '/api/gist/push') {
+      const backupRes = await handleApi(new Request(origin + '/api/backup', { headers: request.headers }), env, new URL(origin + '/api/backup'));
+      const backup = await backupRes.json();
+      const payload = {
+        description: 'sub-merge-cf backup', public: false,
+        files: { 'sub-merge-backup.json': { content: JSON.stringify(backup) } },
+      };
+      const gistId = await configGet(env, 'gist_id');
+      const res = await fetch('https://api.github.com/gists' + (gistId ? '/' + gistId : ''), {
+        method: gistId ? 'PATCH' : 'POST', headers, body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new HttpError(502, 'Gist 同步失败 HTTP ' + res.status);
+      const data = await res.json();
+      if (data.id) await configSet(env, 'gist_id', data.id);
+      await configSet(env, 'gist_last_sync', String(Date.now()));
+      return json({ ok: true, gistId: data.id || gistId });
+    }
+    const gistId = await configGet(env, 'gist_id');
+    if (!gistId) throw new HttpError(400, '先填 Gist ID，或先推送一次');
+    const res = await fetch('https://api.github.com/gists/' + gistId, { headers });
+    if (!res.ok) throw new HttpError(502, 'Gist 拉取失败 HTTP ' + res.status);
+    const data = await res.json();
+    const file = data.files && data.files['sub-merge-backup.json'];
+    if (!file || !file.content) throw new HttpError(400, 'Gist 里没有备份文件');
+    const importRes = await handleApi(new Request(origin + '/api/backup/import', {
+      method: 'POST', headers: request.headers, body: file.content,
+    }), env, new URL(origin + '/api/backup/import'));
+    await configSet(env, 'gist_last_sync', String(Date.now()));
+    return importRes;
   }
 
   if (path === '/api/state') {
@@ -1551,6 +1679,40 @@ export default {
           });
         }
         return new Response('not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      }
+      const filePub = url.pathname.match(/^\/file\/([A-Za-z0-9_-]+)\/(.+)$/);
+      if (filePub && (request.method === 'GET' || request.method === 'HEAD')) {
+        const row = await env.DB.prepare('SELECT * FROM hosted_files WHERE token = ?')
+          .bind(filePub[1]).first();
+        if (!row || !constantTimeEqual(filePub[1], row.token)) {
+          return new Response('not found', { status: 404 });
+        }
+        const type = /\.ya?ml$/i.test(row.name) ? 'text/yaml; charset=utf-8'
+          : /\.json$/i.test(row.name) ? 'application/json; charset=utf-8'
+          : 'text/plain; charset=utf-8';
+        return new Response(request.method === 'HEAD' ? null : row.content, {
+          headers: { 'Content-Type': type, 'Cache-Control': 'no-store' },
+        });
+      }
+      const sharePub = url.pathname.match(/^\/share\/([A-Za-z0-9_-]+)\/([A-Za-z0-9._-]+)$/);
+      if (sharePub && (request.method === 'GET' || request.method === 'HEAD')) {
+        const sh = await env.DB.prepare('SELECT * FROM shares WHERE token = ?')
+          .bind(sharePub[1]).first();
+        if (!sh || !constantTimeEqual(sharePub[1], sh.token)
+          || (sh.expires_at && sh.expires_at < Date.now())) {
+          return new Response('分享链接已过期或不存在', {
+            status: 410, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          });
+        }
+        const target = sh.kind === 'source'
+          ? await getSource(env, sh.target_id)
+          : await getSubscription(env, sh.target_id);
+        if (!target || !target.enabled) return new Response('not found', { status: 404 });
+        const inner = new URL(url.origin + '/' + target.token + '/' + sharePub[2]);
+        inner.search = url.search;
+        const out = await handleOutput(request, env, inner);
+        if (out) return out;
+        return new Response('not found', { status: 404 });
       }
       const output = await handleOutput(request, env, url);
       if (output) return output;

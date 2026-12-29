@@ -11,8 +11,10 @@ function makeDb() {
     subscriptions: [],
     subscription_sources: [],
     short_links: [],
+    hosted_files: [],
+    shares: [],
   };
-  const nextIds = { sources: 1, subscriptions: 1, short_links: 1 };
+  const nextIds = { sources: 1, subscriptions: 1, short_links: 1, hosted_files: 1, shares: 1 };
   const defaults = {
     sources: { enabled: 1, prefix: '', user_agent: '', last_fetch_at: null, last_status: null, last_count: 0, parsed_nodes: '[]', content_hash: '', rules: '', exclude_regex: '', include_regex: '', rename_rules: '' },
     subscriptions: { remark: '', enabled: 1, sort: 0, dedupe: 'connection', sort_nodes: 'original' },
@@ -62,7 +64,7 @@ function makeDb() {
         if (norm.startsWith('SELECT COUNT(*) AS c FROM subscriptions')) {
           return { c: tables.subscriptions.length };
         }
-        let m = norm.match(/^SELECT \* FROM (sources|subscriptions|short_links) WHERE (id|token|code) = \?/);
+        let m = norm.match(/^SELECT \* FROM (sources|subscriptions|short_links|hosted_files|shares) WHERE (id|token|code) = \?/);
         if (m) return tables[m[1]].find((r) => r[m[2]] === args[0]) || null;
         m = norm.match(/^SELECT id FROM (subscriptions|short_links) WHERE (token|code) = \?/);
         if (m) {
@@ -93,6 +95,13 @@ function makeDb() {
         if (norm.startsWith('SELECT id FROM sources')) {
           return { results: tables.sources.map((r) => ({ id: r.id })) };
         }
+        if (norm.startsWith('SELECT id, name, token, updated_at')) {
+          return { results: [...tables.hosted_files].sort((a, b) => b.id - a.id)
+            .map((f) => ({ ...f, size: (f.content || '').length })) };
+        }
+        if (norm.startsWith('SELECT * FROM shares')) {
+          return { results: [...tables.shares].sort((a, b) => b.id - a.id) };
+        }
         if (norm.startsWith('SELECT * FROM short_links')) {
           return { results: [...tables.short_links].sort((a, b) => b.id - a.id) };
         }
@@ -106,9 +115,9 @@ function makeDb() {
           return { meta: {} };
         }
         if (norm.startsWith('INSERT INTO config')) { tables.config.set(args[0], args[1]); return { meta: {} }; }
-        let m = norm.match(/^INSERT (OR IGNORE )?INTO (sources|subscriptions|subscription_sources|short_links)/);
+        let m = norm.match(/^INSERT (OR IGNORE )?INTO (sources|subscriptions|subscription_sources|short_links|hosted_files|shares)/);
         if (m) return insertRow(m[2], norm, args, !!m[1]);
-        m = norm.match(/^DELETE FROM (sources|subscriptions|short_links) WHERE id = \?/);
+        m = norm.match(/^DELETE FROM (sources|subscriptions|short_links|hosted_files|shares) WHERE id = \?/);
         if (m) {
           const i = tables[m[1]].findIndex((r) => r.id === args[0]);
           if (i >= 0) tables[m[1]].splice(i, 1);
@@ -124,7 +133,7 @@ function makeDb() {
           if (row) row.clicks = (row.clicks || 0) + 1;
           return { meta: {} };
         }
-        m = norm.match(/^UPDATE (sources|subscriptions) SET (.+) WHERE id = \?/);
+        m = norm.match(/^UPDATE (sources|subscriptions|hosted_files) SET (.+) WHERE id = \?/);
         if (m) {
           const cols = m[2].split(',').map((s) => s.trim().split(' ')[0]);
           const id = args[args.length - 1];
@@ -795,6 +804,35 @@ test('operator options: region/protocol filter, flag; backup export/import', asy
   res = await call('/api/backup/import', { method: 'POST', json: backup });
   assert.equal((await res.json()).ok, true);
   await call(`/api/sources/${created.id}`, { method: 'DELETE' });
+});
+
+
+test('hosted files and expiring shares', async () => {
+  let res = await call('/api/files', {
+    method: 'POST', json: { name: 'config.yaml', content: 'mixed-port: 7890\n' },
+  });
+  assert.equal(res.status, 201);
+  res = await call('/api/state');
+  const state = await res.json();
+  const file = state.files.find((f) => f.name === 'config.yaml');
+  assert.ok(file && file.url.includes('/file/'));
+  const pub = await worker.fetch(new Request(file.url), env);
+  assert.equal(pub.status, 200);
+  assert.ok((await pub.text()).includes('7890'));
+  await call(`/api/files/${file.id}`, { method: 'DELETE' });
+
+  const sub = state.subscriptions[0];
+  res = await call('/api/shares', {
+    method: 'POST', json: { kind: 'subscription', targetId: sub.id, days: 7 },
+  });
+  const { url } = await res.json();
+  const shared = await worker.fetch(new Request(url), env);
+  assert.equal(shared.status, 200);
+  res = await call('/api/state');
+  const share = (await res.json()).shares[0];
+  await call(`/api/shares/${share.id}`, { method: 'DELETE' });
+  const gone = await worker.fetch(new Request(url), env);
+  assert.equal(gone.status, 410);
 });
 
 test('admin page + manifest + icon', async () => {
