@@ -1,4 +1,4 @@
-// sub-merge-cf v1.6.5 — manual node/subscription merger on Workers + D1.
+// sub-merge-cf v2.0.0 — manual node/subscription merger on Workers + D1.
 // Admin UI at /admin (login password), merged subscription output at
 // /<token>/sub etc. (token separate from the login password).
 
@@ -17,7 +17,7 @@ import {
 import { qrSvg } from './qr.js';
 import { ICONS } from './icons.js';
 
-const VERSION = '1.6.5';
+const VERSION = '2.0.0';
 const SESSION_MAX_AGE = 7 * 24 * 3600; // seconds
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_FETCH_BYTES = 4 * 1024 * 1024;
@@ -61,7 +61,8 @@ const SCHEMA = [
     include_regex TEXT DEFAULT '',
     rename_rules TEXT DEFAULT '',
     flow_info TEXT DEFAULT '',
-    token TEXT DEFAULT ''
+    token TEXT DEFAULT '',
+    options TEXT DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,6 +104,7 @@ function ensureSchema(env) {
         rename_rules: "TEXT DEFAULT ''",
         flow_info: "TEXT DEFAULT ''",
         token: "TEXT DEFAULT ''",
+        options: "TEXT DEFAULT ''",
       });
       const missing = await env.DB.prepare(
         "SELECT id FROM sources WHERE token IS NULL OR token = ''",
@@ -434,6 +436,7 @@ function sourceToApi(row, origin) {
     displayCount: processedNodes(row).length,
     flow: parseFlowInfo(row.flow_info),
     links: origin && row.token ? linksFor(origin, row.token) : null,
+    options: sourceOptions(row),
     hasSubscriptionLinks: hasSubscriptionLinks(row),
     hasRules: hasCleanupRules(row.rules, {
       excludeRegex: row.exclude_regex,
@@ -470,8 +473,38 @@ function regexOptsOf(row) {
   };
 }
 // Stored nodes after this source's cleanup rules (before prefix).
+const REGION_FLAGS = [
+  [/香港|HK|Hong ?Kong/i, '🇭🇰'], [/台湾|台灣|TW|Taiwan/i, '🇹🇼'],
+  [/日本|东京|大阪|JP|Japan/i, '🇯🇵'], [/新加坡|狮城|SG|Singapore/i, '🇸🇬'],
+  [/美国|洛杉矶|圣何塞|西雅图|US|United States/i, '🇺🇸'],
+  [/韩国|首尔|KR|Korea/i, '🇰🇷'], [/英国|伦敦|UK|United Kingdom/i, '🇬🇧'],
+  [/德国|法兰克福|DE|Germany/i, '🇩🇪'], [/法国|巴黎|FR|France/i, '🇫🇷'],
+  [/加拿大|CA|Canada/i, '🇨🇦'], [/澳大利亚|悉尼|AU|Australia/i, '🇦🇺'],
+  [/印度|IN|India/i, '🇮🇳'], [/荷兰|NL|Netherlands/i, '🇳🇱'],
+];
+function sourceOptions(row) {
+  try { return JSON.parse(row.options || '{}') || {}; } catch { return {}; }
+}
 function processedNodes(row) {
-  return applyCleanupRules(storedNodes(row), row.rules || '', regexOptsOf(row));
+  let nodes = applyCleanupRules(storedNodes(row), row.rules || '', regexOptsOf(row));
+  const o = sourceOptions(row);
+  if (Array.isArray(o.regions) && o.regions.length) {
+    nodes = nodes.filter((n) => o.regions.some((r) => String(n.name || '').includes(r)));
+  }
+  if (Array.isArray(o.protocols) && o.protocols.length) {
+    nodes = nodes.filter((n) => o.protocols.includes(n.type));
+  }
+  nodes = nodes.map((n) => {
+    let out = n;
+    if (o.flag) {
+      const hit = REGION_FLAGS.find(([re]) => re.test(String(n.name || '')));
+      if (hit && !String(n.name).startsWith(hit[1])) out = { ...out, name: hit[1] + ' ' + n.name };
+    }
+    if (o.udp) out = { ...out, udp: true };
+    if (o.skipCert) out = { ...out, skipCertVerify: true, 'skip-cert-verify': true };
+    return out;
+  });
+  return nodes;
 }
 function validateCleanupFields(fields) {
   const { errors } = parseInstructions(fields.rules || '');
@@ -898,6 +931,65 @@ async function handleApi(request, env, url) {
     return json({ command });
   }
 
+  if (path === '/api/backup' && method === 'GET') {
+    const sources = await listSources(env);
+    const subs = await listSubscriptions(env);
+    const outSubs = [];
+    for (const sub of subs) {
+      outSubs.push({ ...sub, sourceIds: await subscriptionSourceIds(env, sub.id) });
+    }
+    return json({
+      app: 'sub-merge-cf', version: VERSION, exportedAt: Date.now(),
+      sources: sources.map(({ parsed_nodes, ...rest }) => rest),
+      subscriptions: outSubs,
+      shortLinks: await listShortLinks(env),
+    });
+  }
+  if (path === '/api/backup/import' && method === 'POST') {
+    const body = await readJson(request);
+    if (!body || body.app !== 'sub-merge-cf' || !Array.isArray(body.sources)) {
+      throw new HttpError(400, '这不是 sub-merge-cf 的备份文件');
+    }
+    const idMap = new Map();
+    for (const s of body.sources) {
+      const inserted = await env.DB.prepare(
+        `INSERT INTO sources (name, kind, content, prefix, user_agent, enabled, sort, created_at,
+          rules, exclude_regex, include_regex, rename_rules, token, options)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(s.name || '来源', s.kind === 'url' ? 'url' : 'text', s.content || '',
+        s.prefix || '', s.user_agent || '', s.enabled ? 1 : 0, s.sort || 0, Date.now(),
+        s.rules || '', s.exclude_regex || '', s.include_regex || '', s.rename_rules || '',
+        randomToken(), s.options || '').run();
+      let nid = inserted.meta && inserted.meta.last_row_id;
+      if (!nid) {
+        const last = await env.DB.prepare('SELECT id FROM sources ORDER BY id DESC LIMIT 1').first();
+        nid = last && last.id;
+      }
+      idMap.set(s.id, nid);
+    }
+    for (const sub of body.subscriptions || []) {
+      const inserted = await env.DB.prepare(
+        `INSERT INTO subscriptions (name, remark, token, enabled, sort, created_at, dedupe, sort_nodes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(sub.name || '合并订阅', sub.remark || '', randomToken(),
+        sub.enabled ? 1 : 0, sub.sort || 0, Date.now(),
+        sub.dedupe || 'connection', sub.sort_nodes || 'original').run();
+      let nid = inserted.meta && inserted.meta.last_row_id;
+      if (!nid) {
+        const last = await env.DB.prepare('SELECT id FROM subscriptions ORDER BY id DESC LIMIT 1').first();
+        nid = last && last.id;
+      }
+      for (const oldId of sub.sourceIds || []) {
+        if (idMap.has(oldId)) {
+          await env.DB.prepare(
+            'INSERT OR IGNORE INTO subscription_sources (subscription_id, source_id) VALUES (?, ?)',
+          ).bind(nid, idMap.get(oldId)).run();
+        }
+      }
+    }
+    return json({ ok: true, sources: idMap.size });
+  }
+
   if (path === '/api/state') {
     if (method !== 'GET') return json({ error: 'method not allowed' }, 405);
     return json(await buildState(env, origin));
@@ -1180,6 +1272,14 @@ async function handleApi(request, env, url) {
     if (body.excludeRegex !== undefined) next.exclude_regex = typeof body.excludeRegex === 'string' ? body.excludeRegex.trim() : '';
     if (body.includeRegex !== undefined) next.include_regex = typeof body.includeRegex === 'string' ? body.includeRegex.trim() : '';
     if (body.renameRules !== undefined) next.rename_rules = typeof body.renameRules === 'string' ? body.renameRules.trim() : '';
+    if (body.options !== undefined && body.options && typeof body.options === 'object') {
+      const o = body.options;
+      next.options = JSON.stringify({
+        regions: Array.isArray(o.regions) ? o.regions.filter((x) => typeof x === 'string').slice(0, 30) : [],
+        protocols: Array.isArray(o.protocols) ? o.protocols.filter((x) => typeof x === 'string').slice(0, 30) : [],
+        flag: !!o.flag, udp: !!o.udp, skipCert: !!o.skipCert,
+      });
+    }
     validateCleanupFields({
       rules: next.rules || '',
       excludeRegex: next.exclude_regex || '',
@@ -1210,10 +1310,11 @@ async function handleApi(request, env, url) {
     }
 
     await env.DB.prepare(
-      'UPDATE sources SET name = ?, content = ?, prefix = ?, user_agent = ?, enabled = ?, sort = ?, rules = ?, exclude_regex = ?, include_regex = ?, rename_rules = ? WHERE id = ?',
+      'UPDATE sources SET name = ?, content = ?, prefix = ?, user_agent = ?, enabled = ?, sort = ?, rules = ?, exclude_regex = ?, include_regex = ?, rename_rules = ?, options = ? WHERE id = ?',
     ).bind(
       next.name, next.content, next.prefix || '', next.user_agent || '', next.enabled, next.sort || 0,
-      next.rules || '', next.exclude_regex || '', next.include_regex || '', next.rename_rules || '', id,
+      next.rules || '', next.exclude_regex || '', next.include_regex || '', next.rename_rules || '',
+      next.options || '', id,
     ).run();
 
     if (parsed) {

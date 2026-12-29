@@ -760,6 +760,43 @@ test('VPS helper poll and report fills CF-blocked source', async () => {
   await call(`/api/sources/${created.id}`, { method: 'DELETE' });
 });
 
+
+test('operator options: region/protocol filter, flag; backup export/import', async () => {
+  let res = await call('/api/sources', {
+    method: 'POST',
+    json: {
+      name: '操作来源', kind: 'text',
+      content: [
+        'trojan://pw@hk.example.com:443?sni=hk.example.com#香港01',
+        'trojan://pw@jp.example.com:443?sni=jp.example.com#日本01',
+        'ss://YWVzLTI1Ni1nY206cHc@hk2.example.com:8388#香港02',
+      ].join('\n'),
+    },
+  });
+  const created = (await res.json()).source;
+  res = await call(`/api/sources/${created.id}`, {
+    method: 'PUT',
+    json: { options: { regions: ['香港'], protocols: ['trojan'], flag: true, udp: true, skipCert: false } },
+  });
+  assert.equal(res.status, 200);
+  const updated = (await res.json()).source;
+  assert.deepEqual(updated.options.regions, ['香港']);
+
+  const out = await worker.fetch(new Request(updated.links.generic), env);
+  const body = decodeURIComponent(Buffer.from(await out.text(), 'base64').toString('utf8'));
+  assert.ok(body.includes('🇭🇰 香港01'));
+  assert.ok(!body.includes('日本01'));
+  assert.ok(!body.includes('香港02'));
+
+  res = await call('/api/backup');
+  const backup = await res.json();
+  assert.equal(backup.app, 'sub-merge-cf');
+  assert.ok(backup.sources.some((x) => x.id === created.id));
+  res = await call('/api/backup/import', { method: 'POST', json: backup });
+  assert.equal((await res.json()).ok, true);
+  await call(`/api/sources/${created.id}`, { method: 'DELETE' });
+});
+
 test('admin page + manifest + icon', async () => {
   const admin = await call('/admin', { noCookie: true });
   assert.equal(admin.status, 200);

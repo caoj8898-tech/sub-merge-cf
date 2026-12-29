@@ -165,6 +165,42 @@ export function adminHtml() {
   .preview .gone { color: var(--red); }
   .preset-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   .preset { border: none; background: var(--code-bg); color: var(--accent); font-size: 13px; font-weight: 600; border-radius: 999px; padding: 6px 12px; cursor: pointer; font-family: inherit; }
+
+  /* Sub-Store Desktop style layout */
+  .wrap { max-width: 1100px; }
+  .app { display: flex; gap: 0; background: var(--card); border-radius: 18px; box-shadow: var(--shadow); overflow: hidden; min-height: 70vh; }
+  .side { width: 150px; flex: none; padding: 20px 12px; border-right: 1px solid var(--sep); }
+  .side .nav-item { display: flex; gap: 10px; align-items: center; padding: 11px 12px; border-radius: 11px; font-size: 15px; color: var(--secondary); cursor: pointer; margin-bottom: 4px; }
+  .side .nav-item.on { color: var(--accent); font-weight: 600; background: var(--code-bg); }
+  .side .nav-ic { font-size: 17px; width: 22px; text-align: center; }
+  .page { flex: 1; min-width: 0; padding: 18px 20px 24px; }
+  .topbar { display: flex; align-items: center; gap: 18px; margin-bottom: 16px; }
+  .topbar .tb-ic { color: var(--secondary); font-size: 18px; cursor: pointer; background: none; border: none; font-family: inherit; padding: 4px; }
+  .topbar h2 { flex: 1; text-align: center; font-size: 17px; font-weight: 700; color: var(--text); }
+  .tabs { display: flex; gap: 22px; font-size: 15px; color: var(--secondary); margin-bottom: 6px; }
+  .tabs span { cursor: pointer; padding-bottom: 6px; }
+  .tabs .on { color: var(--accent); font-weight: 600; border-bottom: 2px solid var(--accent); }
+  .group-title { font-size: 15px; font-weight: 700; margin: 18px 0 10px; display: flex; justify-content: space-between; align-items: center; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .sub-card { background: var(--bg); border: 1px solid var(--sep); border-radius: 14px; padding: 14px; }
+  body.dark .sub-card { background: var(--code-bg); }
+  .sub-card .head { display: flex; gap: 12px; align-items: center; }
+  .avatar { width: 42px; height: 42px; border-radius: 12px; background: var(--red); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px; flex: none; }
+  .avatar.blue { background: var(--accent); } .avatar.green { background: var(--green); }
+  .sub-card .nm { font-weight: 600; font-size: 16px; word-break: break-all; }
+  .sub-card .mt { font-size: 12.5px; color: var(--secondary); margin-top: 2px; line-height: 1.55; word-break: break-all; }
+  .sub-card .mt .err { color: var(--red); }
+  .sub-card .ops { margin-left: auto; display: flex; gap: 2px; align-items: center; flex: none; }
+  .sub-card .ops button { border: none; background: none; color: var(--secondary); font-size: 16px; cursor: pointer; padding: 6px 5px; font-family: inherit; }
+  .sub-card .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+  @media (max-width: 760px) {
+    body { padding: 10px 8px 30px; }
+    .side { width: 60px; padding: 16px 8px; }
+    .side .nav-item span.lbl { display: none; }
+    .side .nav-item { justify-content: center; }
+    .grid { grid-template-columns: 1fr; }
+    .page { padding: 14px 12px 20px; }
+  }
   @media (max-width: 420px) {
     header h1 { font-size: 26px; }
     .qr-area { flex-direction: column; align-items: flex-start; }
@@ -200,32 +236,40 @@ export function adminHtml() {
   </div>
 
   <div id="mainView" class="hidden">
-    <div class="search-wrap"><span class="mag">⌕</span><input id="searchInput" type="search" placeholder="搜索订阅、来源"></div>
-    <div class="card">
-      <div class="card-head"><h2>总览</h2></div>
-      <div class="stats">
-        <div class="stat"><div class="num" id="statSubs">0</div><div class="label">合并订阅</div></div>
-        <div class="stat"><div class="num" id="statUrl">0</div><div class="label">订阅来源</div></div>
-        <div class="stat"><div class="num" id="statText">0</div><div class="label">混合粘贴</div></div>
-        <div class="stat"><div class="num" id="statFlow">—</div><div class="label">流量已用</div></div>
+    <div class="app">
+      <div class="side" id="sideNav">
+        <div class="nav-item on" data-page="subs"><span class="nav-ic">🔗</span><span class="lbl">订阅</span></div>
+        <div class="nav-item" data-page="files"><span class="nav-ic">▦</span><span class="lbl">文件</span></div>
+        <div class="nav-item" data-page="sync"><span class="nav-ic">⟳</span><span class="lbl">同步</span></div>
+        <div class="nav-item" data-page="share"><span class="nav-ic">⇪</span><span class="lbl">分享</span></div>
+        <div class="nav-item" data-page="archive"><span class="nav-ic">▤</span><span class="lbl">归档</span></div>
+        <div class="nav-item" data-page="mine"><span class="nav-ic">⚙</span><span class="lbl">我的</span></div>
       </div>
-    </div>
+      <div class="page">
+        <div class="topbar">
+          <button class="tb-ic" id="topRefresh" type="button" title="刷新">⟳</button>
+          <button class="tb-ic" id="topAdd" type="button" title="添加">＋</button>
+          <button class="tb-ic" id="topSearch" type="button" title="搜索">⌕</button>
+          <h2 id="pageTitle">订阅管理</h2>
+          <span style="width:84px"></span>
+        </div>
+        <div class="search-wrap hidden" id="searchWrap"><span class="mag">⌕</span><input id="searchInput" type="search" placeholder="搜索订阅名称"></div>
 
-    <div class="card">
-      <div class="card-head"><h2>合并订阅（每人 / 每设备一条）</h2><button class="add-btn" id="addSubBtn" type="button">＋ 新建</button></div>
-      <div id="subList"></div>
-    </div>
+        <div class="page-sec" id="page-subs">
+          <div class="tabs" id="subTabs">
+            <span data-tab="all" class="on">全部</span>
+            <span data-tab="remote">远程订阅</span>
+            <span data-tab="local">本地订阅</span>
+          </div>
+          <div class="group-title"><span id="singleTitle">单条订阅</span><button class="add-btn" id="addUrlBtn" type="button">＋ 添加订阅</button></div>
+          <div class="grid" id="urlList"></div>
+          <div class="group-title"><span>本地 / 混合粘贴</span><button class="add-btn" id="addTextBtn" type="button">＋ 添加</button></div>
+          <div class="grid" id="textList"></div>
+          <div class="group-title"><span id="comboTitle">组合订阅</span><button class="add-btn" id="addSubBtn" type="button">＋ 新建组合</button></div>
+          <div id="subList"></div>
+        </div>
 
-    <div class="card">
-      <div class="card-head"><h2>订阅来源</h2><button class="add-btn" id="addUrlBtn" type="button">＋ 添加订阅</button></div>
-      <div id="urlList"></div>
-    </div>
-
-    <div class="card">
-      <div class="card-head"><h2>混合粘贴</h2><button class="add-btn" id="addTextBtn" type="button">＋ 添加</button></div>
-      <div id="textList"></div>
-    </div>
-
+        <div class="page-sec hidden" id="page-files">
     <div class="card">
       <div class="card-head"><h2>格式转换</h2></div>
       <div class="field">
@@ -263,6 +307,44 @@ export function adminHtml() {
       </div>
     </div>
 
+        </div>
+
+        <div class="page-sec hidden" id="page-sync">
+          <div class="card">
+            <div class="card-head"><h2>同步</h2></div>
+            <div class="action">
+              <div class="info">
+                <div class="title">立即刷新</div>
+                <div class="desc">重新拉取所有订阅来源。平时自动缓存，不用手动刷。</div>
+              </div>
+              <button class="btn btn-plain" id="refreshBtn" type="button">刷新</button>
+            </div>
+            <div class="action">
+              <div class="info">
+                <div class="title">VPS 拉取助手 <span id="helperStatus"></span></div>
+                <div class="desc">机场拦 Cloudflare 拉不到时，助手在你的 VPS 上自动拉取送回。装一次，以后全自动。</div>
+              </div>
+              <button class="btn btn-plain" id="helperBtn" type="button">安装命令</button>
+            </div>
+            <div class="action">
+              <div class="info">
+                <div class="title">备份</div>
+                <div class="desc">导出全部订阅、组合和规则成一个文件，存好。</div>
+              </div>
+              <button class="btn btn-plain" id="backupBtn" type="button">导出备份</button>
+            </div>
+            <div class="action">
+              <div class="info">
+                <div class="title">恢复</div>
+                <div class="desc">选之前导出的备份文件，订阅和组合会加回来（链接令牌重新生成）。</div>
+              </div>
+              <button class="btn btn-plain" id="restoreBtn" type="button">导入恢复</button>
+              <input type="file" id="restoreFile" accept=".json,application/json" class="hidden">
+            </div>
+          </div>
+        </div>
+
+        <div class="page-sec hidden" id="page-share">
     <div class="card">
       <div class="card-head"><h2>短链接</h2></div>
       <div class="field">
@@ -278,40 +360,42 @@ export function adminHtml() {
       <div id="shortList" style="margin-top:8px"></div>
     </div>
 
-    <div class="card">
-      <div class="card-head"><h2>管理</h2></div>
-      <div class="action">
-        <div class="info">
-          <div class="title">立即刷新</div>
-          <div class="desc">重新拉取所有订阅来源，更新合并节点。平时自动缓存几分钟，不用手动刷。</div>
         </div>
-        <button class="btn btn-plain" id="refreshBtn" type="button">刷新</button>
-      </div>
-      <div class="action">
-        <div class="info">
-          <div class="title">VPS 拉取助手 <span id="helperStatus"></span></div>
-          <div class="desc">机场拦 Cloudflare 拉不到时，助手在你的 VPS 上自动拉取并送回面板。装一次，以后全自动，不用开端口。</div>
+
+        <div class="page-sec hidden" id="page-archive">
+          <div class="group-title"><span>已停用的订阅</span></div>
+          <div class="grid" id="archiveList"></div>
+          <div class="empty" style="margin-top:10px">停用的单条/组合订阅放这里，点开关重新启用就回订阅页。</div>
         </div>
-        <button class="btn btn-plain" id="helperBtn" type="button">安装命令</button>
-      </div>
-      <div class="action">
-        <div class="info">
-          <div class="title">改登录密码</div>
-          <div class="desc">管理页登录密码，和合并链接令牌分开。</div>
+
+        <div class="page-sec hidden" id="page-mine">
+          <div class="card">
+            <div class="card-head"><h2>我的</h2></div>
+            <div class="action">
+              <div class="info"><div class="title">总览</div>
+              <div class="desc" id="mineStats">—</div></div>
+            </div>
+            <div class="action">
+              <div class="info">
+                <div class="title">改登录密码</div>
+                <div class="desc">管理页登录密码，和订阅链接令牌分开。</div>
+              </div>
+              <button class="btn btn-plain" id="passwordBtn" type="button">修改</button>
+            </div>
+            <div class="action">
+              <div class="info">
+                <div class="title">退出登录</div>
+                <div class="desc">退出后需要重新输入登录密码。</div>
+              </div>
+              <button class="btn btn-plain" id="logoutBtn" type="button">退出</button>
+            </div>
+          </div>
         </div>
-        <button class="btn btn-plain" id="passwordBtn" type="button">修改</button>
-      </div>
-      <div class="action">
-        <div class="info">
-          <div class="title">退出登录</div>
-          <div class="desc">退出后需要重新输入登录密码才能打开管理页。</div>
-        </div>
-        <button class="btn btn-plain" id="logoutBtn" type="button">退出</button>
       </div>
     </div>
   </div>
 
-  <footer><span id="footerVersion">v1.6.5</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
+  <footer><span id="footerVersion">v2.0.0</span> · 北京时间 <span id="footerClock">--:--</span><br>白天 07:00–18:00 浅色，夜里自动深色</footer>
 </div>
 
 <div id="sheetRoot"></div>
@@ -539,15 +623,21 @@ function sourceRow(s) {
   var prefix = s.prefix ? ' <span class="prefix">[' + esc(s.prefix) + ']</span>' : '';
   var failed = s.lastStatus && s.lastStatus.indexOf('error') === 0;
   var dotCls = !s.enabled ? 'off' : (failed ? 'err' : '');
-  return '<div class="row">'
-    + '<div class="info"><div class="name"><span class="dot ' + dotCls + '"></span>' + esc(s.name) + prefix + '</div>'
-    + '<div class="meta">' + meta + '</div>' + flowHtml(s.flow) + '</div>'
+  var avCls = s.kind === 'url' ? '' : ' blue';
+  return '<div class="sub-card"><div class="head">'
+    + '<div class="avatar' + avCls + '">' + esc(String(s.name || '?').slice(0, 2)) + '</div>'
+    + '<div style="flex:1;min-width:0"><div class="nm"><span class="dot ' + dotCls + '"></span>' + esc(s.name) + prefix + '</div>'
+    + '<div class="mt">' + meta + '</div></div>'
+    + '<div class="ops"><button type="button" data-rename="' + s.id + '" title="节点编辑">✎</button>'
+    + '<button type="button" data-source-link="' + s.id + '" title="订阅链接">»</button></div></div>'
+    + flowHtml(s.flow)
+    + '<div class="acts">'
     + '<label class="switch"><input type="checkbox" data-toggle="' + s.id + '"' + (s.enabled ? ' checked' : '') + '><span class="track"></span><span class="knob"></span></label>'
-    + '<button class="edit" type="button" data-source-link="' + s.id + '">订阅链接</button>'
-    + '<button class="edit" type="button" data-preview="' + s.id + '">预览</button>'
-    + '<button class="edit" type="button" data-rename="' + s.id + '">节点编辑</button>'
-    + '<button class="del" type="button" data-del="' + s.id + '">删除</button>'
-    + '</div>';
+    + '<button class="chip" type="button" data-source-link="' + s.id + '">订阅链接</button>'
+    + '<button class="chip" type="button" data-preview="' + s.id + '">预览</button>'
+    + '<button class="chip" type="button" data-rename="' + s.id + '">节点编辑</button>'
+    + '<button class="chip" type="button" data-del="' + s.id + '" style="color:var(--red)">删除</button>'
+    + '</div></div>';
 }
 
 function subRow(sub) {
@@ -557,7 +647,8 @@ function subRow(sub) {
   var meta = '备注名「' + esc(sub.remarkText) + '」 · ' + sub.nodeCount + ' 个节点 · 包含 '
     + sub.sourceIds.length + ' 个来源';
   if (!sub.enabled) meta += ' · <span class="off">已停用，链接拉不到更新</span>';
-  var html = '<div class="sub-row"><div class="sub-head" data-sub-head="' + sub.id + '">'
+  var html = '<div class="sub-card" style="margin-bottom:12px"><div class="sub-head" data-sub-head="' + sub.id + '">'
+    + '<div class="avatar green">' + esc(String(sub.name || '合').slice(0, 1)) + '</div>'
     + '<div class="info"><div class="name">' + esc(sub.name) + remarkNote + '</div>'
     + '<div class="meta">' + meta + '</div>' + flowHtml(sub.flow) + '</div>'
     + '<label class="switch"><input type="checkbox" data-sub-toggle="' + sub.id + '"'
@@ -611,13 +702,17 @@ function render() {
   document.getElementById('authView').classList.add('hidden');
   document.getElementById('mainView').classList.remove('hidden');
   document.getElementById('footerVersion').textContent = 'v' + (state.version || '1.0');
-  document.getElementById('statSubs').textContent = state.totals.subscriptions;
-  document.getElementById('statUrl').textContent = state.totals.urlSources;
-  document.getElementById('statText').textContent = state.totals.textSources;
   var totalFlow = state.totals.flow;
-  document.getElementById('statFlow').textContent = totalFlow && totalFlow.total
+  var flowPct = totalFlow && totalFlow.total
     ? Math.min(100, Math.round(((totalFlow.upload || 0) + (totalFlow.download || 0)) / totalFlow.total * 100)) + '%'
     : '—';
+  document.getElementById('mineStats').textContent =
+    '组合订阅 ' + state.totals.subscriptions + ' 条 · 远程订阅 ' + state.totals.urlSources
+    + ' 条 · 本地/混合 ' + state.totals.textSources + ' 条 · 流量已用 ' + flowPct;
+  document.getElementById('singleTitle').textContent =
+    '单条订阅 (' + state.sources.filter(function (x) { return x.kind === 'url' && x.enabled; }).length + ')';
+  document.getElementById('comboTitle').textContent =
+    '组合订阅 (' + state.subscriptions.filter(function (x) { return x.enabled; }).length + ')';
   var query = (document.getElementById('searchInput').value || '').trim().toLowerCase();
   var matchQ = function (name) { return !query || String(name || '').toLowerCase().indexOf(query) >= 0; };
   if (expandedSubId === null && state.subscriptions.length) {
@@ -635,8 +730,14 @@ function render() {
     : '<div class="empty">还没有合并订阅。点右上角「＋ 新建」，给每人或每台设备建一条。</div>';
   document.getElementById('shortList').innerHTML = (state.shortLinks || []).map(shortRow).join('');
 
-  var urls = state.sources.filter(function (s) { return s.kind === 'url' && matchQ(s.name); });
-  var texts = state.sources.filter(function (s) { return s.kind === 'text' && matchQ(s.name); });
+  var urls = state.sources.filter(function (s) { return s.kind === 'url' && s.enabled && matchQ(s.name); });
+  var texts = state.sources.filter(function (s) { return s.kind === 'text' && s.enabled && matchQ(s.name); });
+  if (subTab === 'remote') texts = [];
+  if (subTab === 'local') urls = [];
+  var archived = state.sources.filter(function (s) { return !s.enabled; });
+  document.getElementById('archiveList').innerHTML = archived.length
+    ? archived.map(sourceRow).join('')
+    : '<div class="empty">没有停用的订阅。</div>';
   document.getElementById('urlList').innerHTML = urls.length
     ? urls.map(sourceRow).join('')
     : '<div class="empty">还没有订阅来源。点右上角「＋ 添加订阅」，把机场订阅链接加进来。</div>';
@@ -644,6 +745,67 @@ function render() {
     ? texts.map(sourceRow).join('')
     : '<div class="empty">还没有内容。点右上角「＋ 添加」，节点链接和订阅链接可以混在一起粘，一行一个。</div>';
 }
+
+var currentPage = 'subs';
+var subTab = 'all';
+var PAGE_TITLES = { subs: '订阅管理', files: '文件', sync: '同步', share: '分享', archive: '归档', mine: '我的' };
+function showPage(page) {
+  currentPage = page;
+  document.querySelectorAll('#sideNav .nav-item').forEach(function (el) {
+    el.classList.toggle('on', el.getAttribute('data-page') === page);
+  });
+  document.querySelectorAll('.page-sec').forEach(function (el) {
+    el.classList.toggle('hidden', el.id !== 'page-' + page);
+  });
+  document.getElementById('pageTitle').textContent = PAGE_TITLES[page] || '订阅管理';
+}
+document.getElementById('sideNav').addEventListener('click', function (e) {
+  var item = e.target.closest('[data-page]');
+  if (item) showPage(item.getAttribute('data-page'));
+});
+document.getElementById('subTabs').addEventListener('click', function (e) {
+  var tab = e.target.getAttribute('data-tab');
+  if (!tab) return;
+  subTab = tab;
+  document.querySelectorAll('#subTabs span').forEach(function (el) {
+    el.classList.toggle('on', el.getAttribute('data-tab') === tab);
+  });
+  render();
+});
+document.getElementById('topSearch').addEventListener('click', function () {
+  var wrap = document.getElementById('searchWrap');
+  wrap.classList.toggle('hidden');
+  if (!wrap.classList.contains('hidden')) document.getElementById('searchInput').focus();
+});
+document.getElementById('topRefresh').addEventListener('click', function () { loadState(); });
+document.getElementById('topAdd').addEventListener('click', function () {
+  showPage('subs');
+  openSourceSheet('text', null);
+});
+document.getElementById('backupBtn').addEventListener('click', function () {
+  api('/api/backup').then(function (data) {
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'sub-merge-backup.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }).catch(function (e) { alert(e.message); });
+});
+document.getElementById('restoreBtn').addEventListener('click', function () {
+  document.getElementById('restoreFile').click();
+});
+document.getElementById('restoreFile').addEventListener('change', function () {
+  var file = this.files && this.files[0];
+  if (!file) return;
+  file.text().then(function (text) {
+    return api('/api/backup/import', { method: 'POST', body: JSON.parse(text) });
+  }).then(function (data) {
+    alert('恢复完成，加回 ' + data.sources + ' 条订阅，链接令牌已重新生成。');
+    return loadState();
+  }).catch(function (e) { alert('恢复失败：' + e.message); });
+  this.value = '';
+});
 
 function loadState() {
   return api('/api/state').then(function (data) {
@@ -692,6 +854,52 @@ function field(id, label, value, placeholder, type) {
 }
 function val(id) { return document.getElementById(id).value.trim(); }
 
+var REGION_OPTS = ['香港', '台湾', '日本', '新加坡', '美国', '韩国', '英国', '德国', '法国', '加拿大', '澳大利亚'];
+var PROTOCOL_OPTS = [['trojan', 'Trojan'], ['hysteria2', 'Hysteria2'], ['vless', 'VLESS'], ['vmess', 'VMess'], ['shadowsocks', 'Shadowsocks'], ['tuic', 'TUIC'], ['anytls', 'AnyTLS'], ['wireguard', 'WireGuard']];
+function operatorFieldsHtml(source) {
+  var o = (source && source.options) || {};
+  var regions = o.regions || [];
+  var protocols = o.protocols || [];
+  var html = '<div class="field"><label>节点操作（参照 Sub-Store）</label>'
+    + '<div class="hint" style="margin:0 0 6px">地区过滤（不选 = 全部保留）</div><div class="chips" id="regionChips">'
+    + REGION_OPTS.map(function (r) {
+        return '<button class="chip' + (regions.indexOf(r) >= 0 ? ' on' : '') + '" type="button" data-region="' + r + '">' + r + '</button>';
+      }).join('')
+    + '</div><div class="hint" style="margin:10px 0 6px">协议过滤（不选 = 全部保留）</div><div class="chips" id="protocolChips">'
+    + PROTOCOL_OPTS.map(function (p) {
+        return '<button class="chip' + (protocols.indexOf(p[0]) >= 0 ? ' on' : '') + '" type="button" data-protocol="' + p[0] + '">' + p[1] + '</button>';
+      }).join('')
+    + '</div></div>';
+  html += switchRow('fFlag', '旗帜标记', '节点名前自动加地区旗帜', !!o.flag)
+    + switchRow('fUdp', 'UDP 转发', '输出节点开启 UDP', !!o.udp)
+    + switchRow('fSkipCert', '跳过证书验证', '输出节点跳过 TLS 证书验证', !!o.skipCert);
+  return html;
+}
+function switchRow(id, title, desc, on) {
+  return '<div class="action"><div class="info"><div class="title" style="font-size:15px">' + title + '</div>'
+    + '<div class="desc">' + desc + '</div></div>'
+    + '<label class="switch"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '>'
+    + '<span class="track"></span><span class="knob"></span></label></div>';
+}
+function collectOperatorOptions() {
+  var pick = function (attr) {
+    return Array.prototype.map.call(
+      document.querySelectorAll('#sheetRoot [data-' + attr + '].on'),
+      function (el) { return el.getAttribute('data-' + attr); });
+  };
+  return {
+    regions: pick('region'),
+    protocols: pick('protocol'),
+    flag: document.getElementById('fFlag').checked,
+    udp: document.getElementById('fUdp').checked,
+    skipCert: document.getElementById('fSkipCert').checked
+  };
+}
+document.addEventListener('click', function (e) {
+  var chip = e.target.closest('#regionChips .chip, #protocolChips .chip');
+  if (chip) chip.classList.toggle('on');
+});
+
 function openSourceSheet(kind, source) {
   var isUrl = kind === 'url';
   var title = (source ? '编辑' : '添加') + (isUrl ? '订阅来源' : '节点');
@@ -729,7 +937,8 @@ function openSourceSheet(kind, source) {
     + '<div class="field"><label for="fRenameRules">重命名规则（一行一条）</label>'
     + '<textarea id="fRenameRules" style="min-height:80px" placeholder="查找正则 => 替换成">'
     + esc(source ? source.renameRules : '') + '</textarea></div>'
-    + '</div></div>';
+    + '</div></div>'
+    + operatorFieldsHtml(source);
   openSheet(title, body, function () {
     var payload = {
       name: val('fName'),
@@ -742,6 +951,7 @@ function openSourceSheet(kind, source) {
       renameRules: document.getElementById('fRenameRules').value.trim()
     };
     payload.userAgent = val('fUa');
+    payload.options = collectOperatorOptions();
     if (!payload.name) throw new Error('请填写名称');
     if (!payload.content) throw new Error(isUrl ? '请填写订阅链接' : '请粘贴节点内容');
     if (source) return api('/api/sources/' + source.id, { method: 'PUT', body: payload });
