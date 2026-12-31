@@ -79,24 +79,25 @@ export function nodeToUri(node) {
     }
 
     case 'vmess': {
-      const obj = {
-        v: '2',
-        ps: name,
-        add: node.server,
-        port: String(port),
-        id: node.uuid || '',
-        aid: '0',
-        scy: node.method || 'auto',
-        net: node.network || 'tcp',
-        type: 'none',
-        host: node.wsHost || node.h2Host || node.httpHost || '',
-        path: node.wsPath || node.grpcServiceName || node.h2Path || node.httpPath || '',
-        tls: node.tls ? 'tls' : '',
-        sni: node.sni || '',
-        alpn: (node.alpn || []).join(','),
-        fp: node.fingerprint || '',
-      };
-      return `vmess://${b64Bytes(JSON.stringify(obj))}`;
+      // URI form with the name in the fragment, like vless/trojan.
+      // The old base64-JSON "ps" form left a leading flag emoji
+      // visible in Shadowrocket (it strips the emoji into the
+      // node icon only from fragment names), so VMess was the
+      // only node showing the flag in its name. Verified on
+      // device 2026-12-31.
+      const q = query([
+        ['encryption', node.method || 'auto'],
+        ['security', node.tls ? 'tls' : 'none'],
+        ['type', node.network || 'tcp'],
+        ['path', node.wsPath || node.httpPath || node.h2Path],
+        ['host', node.wsHost || node.httpHost || node.h2Host],
+        ['serviceName', node.grpcServiceName],
+        ['sni', node.sni],
+        ['alpn', (node.alpn || []).join(',')],
+        ['fp', node.fingerprint],
+        ['allowInsecure', node.insecure ? '1' : ''],
+      ]);
+      return `vmess://${enc(node.uuid || '')}@${host}:${port}${q}${frag(name)}`;
     }
 
     case 'vless': {
